@@ -1,10 +1,17 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import AlignmentEditor from './AlignmentEditor.vue'
 import { STORAGE_KEY } from '../composables/usePersistedZoom.js'
 import { SequenceDocument } from '../composables/SequenceDocument.js'
 import { Span, Range, Orientation } from '../utils/dna.js'
 import { ezSpan } from '../../test/span-helpers.js'
+
+// AlignmentEditor preloads the WASM module on mount. There is no asset server in
+// tests, so skip the fetch and use the JS fallback.
+vi.mock('../utils/alignment.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  loadWasm: async () => false,
+}))
 
 // Helper to create a SequenceDocument for tests
 function createDoc(sequence = '', annotations = [], circular = false, backend = null) {
