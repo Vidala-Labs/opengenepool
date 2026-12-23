@@ -5,6 +5,7 @@
 # Tests (colocated with source)
 *.test.js
 test/
+testfile/
 
 # Example app (not part of the library)
 example/
