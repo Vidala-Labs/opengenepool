@@ -292,6 +292,21 @@ describe('GenomeViewer', () => {
       expect(wrapper.find('.context-menu').text()).toContain('Select none')
     })
 
+    it('finds the range under the pointer by base, not by nearest boundary', async () => {
+      await mountWith()
+      await wrapper.find('.goto-input').setValue('101..200')
+      await wrapper.find('.goto-form').trigger('submit')
+      const hasRangeItems = async position => {
+        await wrapper.find('.genome-svg').trigger('contextmenu', at(position))
+        return wrapper.find('.context-menu').text().includes('Flip strand')
+      }
+      // Fence 100 to fence 200 covers bases 100 to 199
+      expect(await hasRangeItems(99.7)).toBe(false)
+      expect(await hasRangeItems(100.3)).toBe(true)
+      expect(await hasRangeItems(199.7)).toBe(true)
+      expect(await hasRangeItems(200.3)).toBe(false)
+    })
+
     it('selects a typed range exactly', async () => {
       await mountWith()
       await wrapper.find('.goto-input').setValue('1,001..2,000')

@@ -144,6 +144,13 @@ function positionAt(event) {
   )
 }
 
+// positionAt gives the nearest fence; this is the base the pointer is on
+function baseAt(event) {
+  const { left, top } = svg.value.getBoundingClientRect()
+  const line = graphics.pixelToLineIndex(event.clientY - top)
+  return line * basesPerLine.value + Math.floor((event.clientX - left - LEFT_MARGIN) / pixelsPerBase.value)
+}
+
 function emitSelect() {
   emit('select', { ranges: selectedRanges.value })
 }
@@ -216,8 +223,8 @@ function handleKeyDown(event) {
 }
 
 function handleContextMenu(event, layerTarget = null) {
-  const position = positionAt(event)
-  const rangeIndex = (selection.domain.value?.ranges ?? []).findIndex(r => r.start <= position && position < r.end)
+  const base = baseAt(event)
+  const rangeIndex = (selection.domain.value?.ranges ?? []).findIndex(r => r.start <= base && base < r.end)
   const target = layerTarget ?? (rangeIndex >= 0 ? { layer: 'selection', rangeIndex } : null)
   const items = contextMenu.buildMenu({ selection, readonly: true, targets: target ? [target] : [] })
     .filter(item => canCopy.value || item.id !== 'copy-selection')

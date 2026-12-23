@@ -32,11 +32,22 @@ function toAnnotation(annotation) {
 }
 
 /**
+ * Whether an item overlaps [start, end). A zero-length item sits on a fence, so it
+ * belongs to the window starting there, or to the last window if it's at the very end.
+ */
+function overlaps(item, start, end, total) {
+  if (item.start === item.end) {
+    return item.start >= start && (item.start < end || (item.start === total && end === total))
+  }
+  return item.start < end && item.end > start
+}
+
+/**
  * Index items sorted by start as an implicit balanced interval tree: the
  * midpoint of each slice is its root, and maxEnds holds the greatest end in that
  * slice. One chromosome-long feature therefore doesn't slow down other queries.
  */
-function buildIntervalIndex(items) {
+function buildIntervalIndex(items, total) {
   const maxEnds = new Float64Array(items.length)
 
   function build(low, high) {
@@ -50,10 +61,10 @@ function buildIntervalIndex(items) {
     function search(low, high) {
       if (low >= high) return
       const mid = (low + high) >> 1
-      if (maxEnds[mid] <= start) return
+      if (maxEnds[mid] < start) return
       search(low, mid)
-      if (items[mid].start >= end) return
-      if (items[mid].end > start) visit(items[mid])
+      if (items[mid].start > end) return
+      if (overlaps(items[mid], start, end, total)) visit(items[mid])
       search(mid + 1, high)
     }
     search(0, items.length)
@@ -83,7 +94,7 @@ export function createInMemoryGenomeSource({ length, annotations = [], sequence 
     const { start, end } = annotation.bounds
     return { annotation, start, end }
   }).sort((a, b) => a.start - b.start || b.end - a.end)
-  const forEachOverlapping = buildIntervalIndex(items)
+  const forEachOverlapping = buildIntervalIndex(items, total)
 
   const source = {
     length: total,
@@ -98,7 +109,7 @@ export function createInMemoryGenomeSource({ length, annotations = [], sequence 
         if (item.end - item.start >= minWidth) {
           visible.push(item.annotation)
         } else if (item.start >= start) {
-          const binStart = Math.floor(item.start / binSize) * binSize
+          const binStart = Math.floor(Math.min(item.start, total - 1) / binSize) * binSize
           const bin = bins.get(binStart)
           if (bin) bin.count++
           else bins.set(binStart, { start: binStart, end: Math.min(binStart + binSize, total), count: 1 })

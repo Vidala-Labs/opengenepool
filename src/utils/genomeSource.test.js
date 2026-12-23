@@ -23,6 +23,20 @@ describe('createInMemoryGenomeSource', () => {
       expect(ids(await source.fetchAnnotations(400, 500))).toEqual(['exons'])
     })
 
+    it('puts a zero-length feature in exactly one of two adjacent windows', async () => {
+      const source = createInMemoryGenomeSource({
+        length: 60000, annotations: [ann('join', [20000, 20000]), ann('start', [0, 0]), ann('end', [60000, 60000])]
+      })
+      const windows = [[0, 20000], [20000, 40000], [40000, 60000]]
+      const found = await Promise.all(windows.map(async w => ids(await source.fetchAnnotations(...w))))
+      expect(found).toEqual([['start'], ['join'], ['end']])
+
+      const zoomed = await Promise.all(windows.map(w => source.fetchAnnotations(...w, { basesPerLine: 1000 })))
+      expect(zoomed.map(r => r.bins)).toEqual([
+        [{ start: 0, end: 10, count: 1 }], [{ start: 20000, end: 20010, count: 1 }], [{ start: 59990, end: 60000, count: 1 }]
+      ])
+    })
+
     it('matches a brute-force overlap scan', async () => {
       const annotations = Array.from({ length: 500 }, (_, i) => {
         const start = (i * 7919) % 9000
