@@ -636,6 +636,14 @@ describe('iterateSequence', () => {
       expect(bases.map(b => b.letter)).toEqual(['A', 'T', 'G', 'C', 'A', 'T', 'G'])
       expect(bases.map(b => b.direction)).toEqual([true, true, true, false, false, false, false])
     })
+
+    it('follows the listed order when the first range is on the minus strand', () => {
+      const span = new Span([new Range(6, 10, Orientation.MINUS), new Range(1, 4)])
+      expect(span.toGenBank()).toBe('join(complement(7..10),2..4)')
+      const bases = [...iterateSequence(span, 'XATGXXCATG')]
+      expect(bases.map(b => b.position)).toEqual([9, 8, 7, 6, 1, 2, 3])
+      expect(bases.map(b => b.letter).join('')).toBe('CATGATG')
+    })
   })
 })
 

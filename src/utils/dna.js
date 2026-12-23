@@ -399,6 +399,18 @@ export class Span {
 }
 
 /**
+ * A span's ranges in coding order. All-minus spans list their ranges in ascending
+ * order, like GenBank's complement(join(...)), so they are read from the last one;
+ * any others, mixed strands included, are already listed in coding order.
+ *
+ * @param {Range[]} ranges
+ * @returns {Range[]}
+ */
+export function inCodingOrder(ranges) {
+  return ranges.every(r => r.orientation === Orientation.MINUS) ? [...ranges].reverse() : ranges
+}
+
+/**
  * Iterate over bases in a span in coding order.
  * Plus strand: low to high genomic position
  * Minus strand: high to low genomic position (with complemented bases)
@@ -410,15 +422,7 @@ export class Span {
 export function* iterateSequence(span, sequence) {
   if (!span || !span.ranges || span.ranges.length === 0) return
 
-  const ranges = span.ranges
-
-  // Determine overall direction from first range (for range ordering)
-  const overallMinus = ranges[0].orientation === Orientation.MINUS
-
-  // For minus strand CDS, reverse the range order (last exon first in coding order)
-  const codingRanges = overallMinus ? [...ranges].reverse() : ranges
-
-  for (const range of codingRanges) {
+  for (const range of inCodingOrder(span.ranges)) {
     const rangeIsMinus = range.orientation === Orientation.MINUS
 
     if (rangeIsMinus) {

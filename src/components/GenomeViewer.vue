@@ -11,7 +11,7 @@ import { getGenomeZooms, collapseGeneParts, layoutGenomeLines } from '../utils/g
 import { generateArrowPath } from '../composables/useAnnotations.js'
 import { isAnnotationHidden } from '../utils/annotation.js'
 import { captionFits, fadeStops, loadAnnotationColors } from '../utils/annotationDrawing.js'
-import { Range, Orientation } from '../utils/dna.js'
+import { Range, Orientation, inCodingOrder } from '../utils/dna.js'
 import {
   showAnnotations, hiddenTypes, showHiddenAnnotations, moduleConfigItems,
   setAnnotationTypesForSource, removeAnnotationTypeSource
@@ -288,16 +288,13 @@ async function copySelection() {
   })
 }
 
-// Mixed-strand (trans-spliced) features are left out: their ranges' coding order is ambiguous
 function canTranslate({ type, span: { ranges } }) {
-  return canCopy.value && type.toUpperCase() === 'CDS' && ranges.length > 0 &&
-    ranges.every(r => r.orientation === ranges[0].orientation)
+  return canCopy.value && type.toUpperCase() === 'CDS' && ranges.length > 0
 }
 
 async function copyTranslation({ caption, attributes, span: { ranges } }) {
-  const startIndefinite = ranges[0].orientation === Orientation.MINUS
-    ? ranges.at(-1).endIndefinite
-    : ranges[0].startIndefinite
+  const first = inCodingOrder(ranges)[0]
+  const startIndefinite = first.orientation === Orientation.MINUS ? first.endIndefinite : first.startIndefinite
   await copyRanges(ranges, {
     convert: sequence => translateCodingRegion(sequence, attributes, { startIndefinite }),
     describeCopy(protein) {

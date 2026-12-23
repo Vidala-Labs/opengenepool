@@ -332,12 +332,18 @@ describe('GenomeViewer', () => {
         expect(wrapper.find('.selection-summary').text()).toContain('Copied translation of c (67 aa)')
       })
 
-      it('is offered only for single-strand coding regions with bases to read', async () => {
-        await mountWith([cds('gene', [[100, 200, 1]], {}, 'gene'), cds('mixed', [[100, 200, 1], [300, 400, -1]])])
-        for (const id of ['gene', 'mixed']) {
-          await openMenu(id)
-          expect(menuItem('Copy translation')).toBeUndefined()
-        }
+      it('copies the protein of a coding region on both strands, in the listed order', async () => {
+        await mountWith([cds('mixed', [[300, 400, -1], [100, 200, 1]])])
+        await openMenu('mixed')
+        await menuItem('Copy translation').trigger('click')
+        await flushPromises()
+        expect(copied).toEqual([translateCodingRegion(reverseComplement(SEQUENCE.slice(300, 400)) + SEQUENCE.slice(100, 200))])
+      })
+
+      it('is offered only for coding regions with bases to read', async () => {
+        await mountWith([cds('gene', [[100, 200, 1]], {}, 'gene')])
+        await openMenu('gene')
+        expect(menuItem('Copy translation')).toBeUndefined()
         await mountWith([cds('c', [[100, 200, 1]])], { fetchSequence: undefined })
         await openMenu('c')
         expect(menuItem('Copy translation')).toBeUndefined()

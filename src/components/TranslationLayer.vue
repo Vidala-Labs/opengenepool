@@ -238,7 +238,7 @@ function walkCDS(annotation, sequence, zoom) {
   const rawComponents = [...iterateCodonFragments(codons, zoom)]
 
   // Enrich components with annotation metadata
-  const isMinus = span.ranges[0].orientation === Orientation.MINUS
+  const isMinus = span.ranges.every(r => r.orientation === Orientation.MINUS)
   const totalCodons = codons.length
 
   // Track which codon each component belongs to for aaIndex
