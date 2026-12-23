@@ -352,3 +352,19 @@ ORIGIN
     expect(ranges[3].endIndefinite).toBe(true)
   })
 })
+
+describe('GenBank feature captions', () => {
+  it('falls back to the locus tag only when there is no better name', () => {
+    const { annotations } = parseGenBank(`LOCUS       TAGS                    2000 bp    DNA     linear   SYN 01-JAN-2000
+FEATURES             Location/Qualifiers
+     gene            101..200
+                     /locus_tag="TAG_0001"
+     CDS             101..200
+                     /product="some enzyme"
+                     /locus_tag="TAG_0001"
+ORIGIN
+//
+`)
+    expect(annotations.map(a => a.caption)).toEqual(['TAG_0001', 'some enzyme'])
+  })
+})

@@ -211,6 +211,10 @@ export function parseGenBank(text) {
   // Combine sequence and uppercase
   result.sequence = sequenceLines.join('').toUpperCase()
 
+  for (const annotation of result.annotations) {
+    annotation.caption ||= annotation.attributes.locus_tag || ''
+  }
+
   // Filter out 'source' annotations (usually not useful to display)
   result.annotations = result.annotations.filter(a => a.type !== 'source')
 
