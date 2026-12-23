@@ -76,7 +76,9 @@ const queryDoc = shallowRef(null)
 const GENOME_LENGTH = 500000
 const genomeSource = computed(() => {
   const data = toRaw(currentSequenceData.value)
-  return data?.sequence?.length >= GENOME_LENGTH ? createInMemoryGenomeSource(data) : null
+  return data?.sequence?.length >= GENOME_LENGTH 
+    ? createInMemoryGenomeSource({ ...data, circular: data.metadata?.circular })
+    : null
 })
 
 // Watch for changes to currentSequenceData ID and create new document only when needed

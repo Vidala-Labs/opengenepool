@@ -1,5 +1,6 @@
 import { Annotation } from './annotation.js'
 import { Span } from './dna.js'
+import { getStretches } from './circularSpan.js'
 
 /**
  * A GenomeSource supplies a genome-scale sequence piece by piece. All
@@ -7,6 +8,8 @@ import { Span } from './dna.js'
  *
  * @typedef {Object} GenomeSource
  * @property {number} length - Total length in bases
+ * @property {boolean} [circular] - Whether the last base joins the first. A feature crossing that
+ *   point has ranges on both sides, and is returned for windows overlapping either side.
  * @property {(start: number, end: number, options?: {basesPerLine?: number, signal?: AbortSignal}) => Promise<GenomeFeatures>} fetchAnnotations
  * @property {(start: number, end: number, options?: {signal?: AbortSignal}) => Promise<string>} [fetchSequence]
  *   Plus-strand bases. Optional; without it, features needing bases are unavailable.
@@ -76,11 +79,12 @@ function buildIntervalIndex(items, total) {
  *
  * @param {Object} options
  * @param {number} [options.length] - Defaults to the sequence length
+ * @param {boolean} [options.circular]
  * @param {Array} [options.annotations] - Annotation instances or plain objects
  * @param {string} [options.sequence] - When omitted, the source has no fetchSequence
  * @returns {GenomeSource}
  */
-export function createInMemoryGenomeSource({ length, annotations = [], sequence = null } = {}) {
+export function createInMemoryGenomeSource({ length, circular = false, annotations = [], sequence = null } = {}) {
   const total = length ?? sequence?.length
   if (!Number.isInteger(total) || total < 0) {
     throw new TypeError('Genome source requires a length or a sequence')
@@ -89,26 +93,28 @@ export function createInMemoryGenomeSource({ length, annotations = [], sequence 
     throw new RangeError(`Genome source length ${total} does not match sequence length ${sequence.length}`)
   }
 
-  const items = annotations.map(input => {
+  const items = annotations.flatMap(input => {
     const annotation = toAnnotation(input)
-    const { start, end } = annotation.bounds
-    return { annotation, start, end }
+    const stretches = getStretches(annotation.span, { length: total, circular })
+    const width = stretches.reduce((sum, { start, end }) => sum + end - start, 0)
+    return stretches.map(stretch => ({ annotation, width, ...stretch }))
   }).sort((a, b) => a.start - b.start || b.end - a.end)
   const forEachOverlapping = buildIntervalIndex(items, total)
 
   const source = {
     length: total,
+    circular,
 
     async fetchAnnotations(start, end, { basesPerLine = 0 } = {}) {
       const minWidth = basesPerLine / MIN_FEATURE_FRACTION
       const binSize = Math.max(1, Math.floor(basesPerLine / BINS_PER_LINE))
-      const visible = []
+      const visible = new Set()
       const bins = new Map()
 
       forEachOverlapping(start, end, item => {
-        if (item.end - item.start >= minWidth) {
-          visible.push(item.annotation)
-        } else if (item.start >= start) {
+        if (item.width >= minWidth) {
+          visible.add(item.annotation)
+        } else if (item.isStart && item.start >= start) {
           const binStart = Math.floor(Math.min(item.start, total - 1) / binSize) * binSize
           const bin = bins.get(binStart)
           if (bin) bin.count++
@@ -116,7 +122,7 @@ export function createInMemoryGenomeSource({ length, annotations = [], sequence 
         }
       })
 
-      return { annotations: visible, bins: [...bins.values()] }
+      return { annotations: [...visible], bins: [...bins.values()] }
     }
   }
 

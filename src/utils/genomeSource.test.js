@@ -50,6 +50,22 @@ describe('createInMemoryGenomeSource', () => {
       }
     })
 
+    it('returns a feature that crosses the origin from both ends of a circular genome', async () => {
+      const source = createInMemoryGenomeSource({
+        length: 10000, circular: true, annotations: [ann('w', [9900, 10000], [0, 100])]
+      })
+      expect(source.circular).toBe(true)
+      expect(ids(await source.fetchAnnotations(0, 1000))).toEqual(['w'])
+      expect(ids(await source.fetchAnnotations(5000, 6000))).toEqual([])
+      expect(ids(await source.fetchAnnotations(9000, 10000))).toEqual(['w'])
+      expect(ids(await source.fetchAnnotations(0, 10000))).toEqual(['w'])
+
+      // Too small to draw: counted once, where it starts
+      const { annotations, bins } = await source.fetchAnnotations(0, 10000, { basesPerLine: 100000 })
+      expect(annotations).toEqual([])
+      expect(bins).toEqual([{ start: 9000, end: 10000, count: 1 }])
+    })
+
     it('accepts plain-object annotations', async () => {
       const source = createInMemoryGenomeSource({
         length: 100, annotations: [{ id: 'p', type: 'gene', span: { ranges: [new Range(5, 10)] } }]

@@ -353,10 +353,11 @@ const result = align('ATCGATCG', 'ATCGAATCG', {
 features by range from a `GenomeSource`:
 
 ```javascript
-const source = createInMemoryGenomeSource({ length, annotations, sequence })
+const source = createInMemoryGenomeSource({ length, circular, annotations, sequence })
 // or a custom source backed by a server:
 const source = {
   length,
+  circular: false,  // optional
   // Return { annotations, bins }. Features too small to draw at this zoom belong in
   // bins ({ start, end, count }), each counted once, by its start position.
   fetchAnnotations: async (start, end, { basesPerLine, signal }) => ({ annotations, bins }),
@@ -378,6 +379,11 @@ const source = {
 Selection uses the shared `useSelection` and `SelectionLayer`; the viewer provides
 adapters with only the `editorState`/`graphics` members they need. Copying fetches bases
 on demand, and is unavailable when the source has no `fetchSequence`.
+
+On a circular genome, a feature crossing the origin has separate ranges touching both
+ends (`join(4901..5000,1..100)`). `getStretches` in `src/utils/circularSpan.js` splits it
+into its two pieces; use that rather than `span.bounds`, which covers the whole genome.
+A custom source must return such a feature for windows overlapping either piece.
 
 Every line has the same fixed height so that page height is known without loading
 features; those that don't fit are counted as "+N". Zoom levels whose page would exceed

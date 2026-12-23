@@ -202,6 +202,27 @@ describe('GenomeViewer', () => {
       expect(ranges()).toEqual([[100, 200, -1], [300, 400, -1]])
     })
 
+    it('handles a feature that crosses the origin of a circular genome', async () => {
+      const wrapped = new Annotation({ id: 'w', type: 'gene', span: new Span([new Range(9900, 10000, -1), new Range(0, 100, -1)]) })
+      await mountWith([], createInMemoryGenomeSource({ sequence: SEQUENCE, circular: true, annotations: [wrapped] }))
+      const linesWithFeature = wrapper.findAll('.genome-line').filter(l => l.find('.genome-feature').exists())
+      expect(linesWithFeature.map(l => l.attributes('data-line'))).toEqual(['0', '9'])
+      expect(wrapper.find('.intron').exists()).toBe(false)
+
+      await wrapper.find('.genome-feature').trigger('click')
+      expect(ranges()).toEqual([[9900, 10000, -1], [0, 100, -1]])
+      await key('c')
+      await flushPromises()
+      expect(copied).toEqual([reverseComplement(SEQUENCE.slice(9900) + SEQUENCE.slice(0, 100))])
+
+      // Extending adds the feature, rather than everything between its two pieces
+      await drag(at(300), at(400))
+      await wrapper.find('.genome-feature path').trigger('mousedown', { ...at(50), shiftKey: true })
+      window.dispatchEvent(new MouseEvent('mouseup', at(50)))
+      await wrapper.find('.genome-feature').trigger('click', { shiftKey: true })
+      expect(ranges().reduce((sum, [start, end]) => sum + end - start, 0)).toBe(300)
+    })
+
     it('draws one outline for a selection far longer than the screen', async () => {
       await mountViewer(createInMemoryGenomeSource({ length: 100000000 }), { initialZoom: 1000 })
       await wrapper.find('.goto-input').setValue('1..50,000,000')

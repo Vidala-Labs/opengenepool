@@ -4,6 +4,7 @@ import { useGenomeLoader } from '../composables/useGenomeLoader.js'
 import { useSelection } from '../composables/useSelection.js'
 import { useClipboard } from '../composables/useClipboard.js'
 import { useContextMenu, normalizeMenuItems } from '../composables/useContextMenu.js'
+import { getStretches } from '../utils/circularSpan.js'
 import { fetchSpanSequence } from '../utils/spanSequence.js'
 import { getGenomeZooms, collapseGeneParts, layoutGenomeLines } from '../utils/genomeLayout.js'
 import { generateArrowPath } from '../composables/useAnnotations.js'
@@ -78,6 +79,7 @@ const gotoInvalid = ref(false)
 const markedPosition = ref(null)
 
 const length = computed(() => props.source.length)
+const circular = computed(() => props.source.circular === true)
 const zooms = computed(() => getGenomeZooms(length.value, LINE_HEIGHT))
 const lineCount = computed(() => Math.ceil(length.value / basesPerLine.value))
 const lineWidth = computed(() => Math.max(100, viewportWidth.value - LEFT_MARGIN - RIGHT_MARGIN))
@@ -201,9 +203,10 @@ function handleMouseUp() {
 
 function handleFeatureClick(event, annotation) {
   if (suppressClick) return
-  if (event.shiftKey && selection.isSelected.value) {
+  const crossesOrigin = getStretches(annotation.span, { length: length.value, circular: circular.value }).length > 1
+  if (event.shiftKey && selection.isSelected.value && !crossesOrigin) {
     selection.extendToSpan(annotation.span)
-  } else if (event.ctrlKey || event.metaKey) {
+  } else if (event.shiftKey || event.ctrlKey || event.metaKey) {
     selection.extendSelection(annotation.span)
   } else {
     selection.select(annotation.span)
@@ -312,7 +315,9 @@ const visibleAnnotations = computed(() => {
   if (!showAnnotations.value) return []
   const visible = loader.value.annotations.value.filter(a =>
     !hiddenTypes.value.has(a.type) && (showHiddenAnnotations.value || !isAnnotationHidden(a)))
-  return basesPerLine.value >= COLLAPSE_GENES_FROM ? collapseGeneParts(visible) : visible
+  return basesPerLine.value >= COLLAPSE_GENES_FROM
+    ? collapseGeneParts(visible, { length: length.value, circular: circular.value })
+    : visible
 })
 
 const lines = computed(() => layoutGenomeLines({
@@ -323,6 +328,7 @@ const lines = computed(() => layoutGenomeLines({
   basesPerLine: basesPerLine.value,
   pixelsPerBase: pixelsPerBase.value,
   length: length.value,
+  circular: circular.value,
   maxRows: MAX_ROWS
 }))
 
@@ -591,7 +597,7 @@ defineExpose({ basesPerLine, selection, scrollToPosition, setZoom, copySelection
 
               <g
                 v-for="item in line.items"
-                :key="item.id"
+                :key="item.key"
                 class="genome-feature"
                 :data-annotation-id="item.id"
                 :transform="`translate(0, ${rowY(item.row)})`"
@@ -599,7 +605,7 @@ defineExpose({ basesPerLine, selection, scrollToPosition, setZoom, copySelection
               >
                 <title>{{ describe(item.annotation) }}</title>
                 <line
-                  v-if="item.annotation.span.ranges.length > 1"
+                  v-if="item.hasIntrons"
                   class="intron"
                   :x1="item.x" :x2="item.x + item.width" :y1="FEATURE_HEIGHT / 2" :y2="FEATURE_HEIGHT / 2"
                   :stroke="typeColor(item.annotation.type)"

@@ -43,6 +43,14 @@ describe('collapseGeneParts', () => {
     ])
     expect(ids(kept)).toEqual(['long', 'short', 'site', 'orphan'])
   })
+
+  it('only drops parts within the pieces of a gene that crosses the origin', () => {
+    const kept = collapseGeneParts([
+      ann('g', [[4900, 5000], [0, 100]]), ann('cds', [[4950, 5000], [0, 50]], 'CDS'),
+      ann('elsewhere', [[2000, 2500]], 'CDS')
+    ], { length: 5000, circular: true })
+    expect(ids(kept).sort()).toEqual(['elsewhere', 'g'])
+  })
 })
 
 describe('layoutGenomeLines', () => {
@@ -87,6 +95,18 @@ describe('layoutGenomeLines', () => {
   it('draws a feature narrower than a pixel at one pixel', () => {
     const [line] = layout([ann('a', [[100, 101]])], { pixelsPerBase: 0.01 })
     expect(line.items[0].width).toBe(1)
+  })
+
+  it('draws a feature that crosses the origin at both ends of the genome only', () => {
+    const wrapped = [ann('w', [[2800, 3000], [0, 100]])]
+    const lines = layout(wrapped, { length: 3000, circular: true })
+    expect(lines.map(l => l.items.map(i => [i.x, i.width, i.isStart, i.isEnd]))).toEqual([
+      [[0, 100, false, true]], [], [[800, 200, true, false]]
+    ])
+
+    const [line] = layout(wrapped, { length: 3000, circular: true, basesPerLine: 3000, lastLine: 0 })
+    expect(line.items.map(i => [i.x, i.width, i.segments.length])).toEqual([[0, 100, 1], [2800, 200, 1]])
+    expect(new Set(line.items.map(i => i.key)).size).toBe(2)
   })
 
   it('assigns summary bins to their line', () => {

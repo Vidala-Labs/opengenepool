@@ -4,6 +4,8 @@
  * a line's rows are counted instead.
  */
 
+import { getStretches } from './circularSpan.js'
+
 // Browsers cap element height (Firefox near 17.9M px, Chrome near 33.5M px).
 export const MAX_SCROLL_HEIGHT = 16000000
 
@@ -35,38 +37,44 @@ export function getGenomeZooms(length, lineHeight) {
 
 const byStart = (a, b) => a.start - b.start || b.end - a.end
 
-function withBounds(annotations) {
-  return annotations.map(annotation => {
-    const { start, end } = annotation.bounds
-    return { annotation, start, end }
-  }).sort(byStart)
+// One item per annotation, or two for one that crosses the origin
+function toItems(annotations, genome) {
+  return annotations.flatMap(annotation =>
+    getStretches(annotation.span, genome).map(stretch => ({ annotation, ...stretch }))
+  ).sort(byStart)
 }
 
-/** Drop the mRNA, CDS etc. that lie within a gene, leaving one feature per gene. */
-export function collapseGeneParts(annotations) {
+/**
+ * Drop the mRNA, CDS etc. that lie within a gene, leaving one feature per gene.
+ *
+ * @param {Annotation[]} annotations
+ * @param {{length?: number, circular?: boolean}} [genome]
+ */
+export function collapseGeneParts(annotations, genome = {}) {
   // With genes visited in start order, a gene contains this feature exactly when
   // the furthest gene end so far reaches the feature's end.
   const isPart = item => GENE_PARTS.has(item.annotation.type)
-  const items = withBounds(annotations).sort((a, b) => a.start - b.start || isPart(a) - isPart(b))
-  const kept = []
+  const items = toItems(annotations, genome).sort((a, b) => a.start - b.start || isPart(a) - isPart(b))
+  const kept = new Set()
   let furthestGeneEnd = -1
 
   for (const item of items) {
     if (item.annotation.type === 'gene') furthestGeneEnd = Math.max(furthestGeneEnd, item.end)
     if (isPart(item) && item.end <= furthestGeneEnd) continue
-    kept.push(item.annotation)
+    kept.add(item.annotation)
   }
-  return kept
+  return [...kept]
 }
 
 /**
  * Lay out the lines firstLine..lastLine (inclusive).
  *
  * @returns {Array<{index, start, end, items, hiddenCount, bins}>} where items are
- *   { annotation, id, row, x, width, segments: [{x, width, fadeStart, fadeEnd}], isStart, isEnd } with
- *   pixel positions relative to the start of the line
+ *   { annotation, id, key, row, x, width, segments: [{x, width, fadeStart, fadeEnd}], hasIntrons,
+ *   isStart, isEnd } with pixel positions relative to the start of the line. A feature that
+ *   crosses the origin has two items, told apart by key.
  */
-export function layoutGenomeLines({ annotations, bins, firstLine, lastLine, basesPerLine, pixelsPerBase, length, maxRows }) {
+export function layoutGenomeLines({ annotations, bins, firstLine, lastLine, basesPerLine, pixelsPerBase, length, circular = false, maxRows }) {
   const lines = []
   const rowEnds = []
   const lastPossible = Math.ceil(length / basesPerLine) - 1
@@ -96,7 +104,8 @@ export function layoutGenomeLines({ annotations, bins, firstLine, lastLine, base
     }]
   }
 
-  for (const { annotation, start, end } of withBounds(annotations)) {
+  for (const { annotation, start, end, isStart, isEnd } of toItems(annotations, { length, circular })) {
+    const ranges = annotation.span.ranges.filter(range => range.start >= start && range.end <= end)
     const from = Math.max(0, Math.floor(start / basesPerLine) - firstLine)
     const to = Math.min(lines.length - 1, Math.floor((end - 1) / basesPerLine) - firstLine)
 
@@ -117,11 +126,13 @@ export function layoutGenomeLines({ annotations, bins, firstLine, lastLine, base
       line.items.push({
         annotation,
         id: annotation.id,
+        key: `${annotation.id}@${start}`,
         row,
         ...box,
-        segments: annotation.span.ranges.flatMap(range => layoutSegment(line, range)),
-        isStart: start >= line.start,
-        isEnd: end <= line.end
+        segments: ranges.flatMap(range => layoutSegment(line, range)),
+        hasIntrons: ranges.length > 1,
+        isStart: isStart && start >= line.start,
+        isEnd: isEnd && end <= line.end
       })
     }
   }
