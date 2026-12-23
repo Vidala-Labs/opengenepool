@@ -202,13 +202,25 @@ describe('GenomeViewer', () => {
       expect(ranges()).toEqual([[100, 200, -1], [300, 400, -1]])
     })
 
-    it('stays cheap when everything is selected', async () => {
+    it('draws one outline for a selection far longer than the screen', async () => {
       await mountViewer(createInMemoryGenomeSource({ length: 100000000 }), { initialZoom: 1000 })
-      await key('a')
-      expect(ranges()).toEqual([[0, 100000000, 1]])
+      await wrapper.find('.goto-input').setValue('1..50,000,000')
+      await wrapper.find('.goto-form').trigger('submit')
+      expect(ranges()).toEqual([[0, 50000000, 1]])
       expect(wrapper.findAll('.selection')).toHaveLength(1)
       await key('Escape', {})
       expect(ranges()).toEqual([])
+    })
+
+    it('does not offer to select the whole sequence', async () => {
+      await mountWith()
+      await key('a')
+      expect(ranges()).toEqual([])
+      await wrapper.find('.genome-svg').trigger('contextmenu', at(150))
+      expect(wrapper.find('.context-menu').exists()).toBe(false)
+      await drag(at(100), at(200))
+      await wrapper.find('.genome-svg').trigger('contextmenu', at(150))
+      expect(wrapper.find('.context-menu').text()).not.toContain('Select all')
     })
 
     it('copies the selection in coding order', async () => {

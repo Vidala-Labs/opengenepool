@@ -206,14 +206,9 @@ function handleFeatureClick(event, annotation) {
 }
 
 function handleKeyDown(event) {
-  const command = event.ctrlKey || event.metaKey
-  if (command && event.key === 'c' && selectedRanges.value.length > 0) {
+  if ((event.ctrlKey || event.metaKey) && event.key === 'c' && selectedRanges.value.length > 0) {
     event.preventDefault()
     copySelection()
-  } else if (command && event.key === 'a') {
-    event.preventDefault()
-    selection.selectAll()
-    emitSelect()
   } else if (event.key === 'Escape') {
     selection.unselect()
     emitSelect()
@@ -226,7 +221,7 @@ function handleContextMenu(event, layerTarget = null) {
   const target = layerTarget ?? (rangeIndex >= 0 ? { layer: 'selection', rangeIndex } : null)
   const items = contextMenu.buildMenu({ selection, readonly: true, targets: target ? [target] : [] })
     .filter(item => canCopy.value || item.id !== 'copy-selection')
-  items.push({ separator: true }, { label: 'Select all', action: () => selection.selectAll() })
+  if (items.length === 0) return
   menu.value = { visible: true, x: event.clientX, y: event.clientY, items: normalizeMenuItems(items) }
 }
 
