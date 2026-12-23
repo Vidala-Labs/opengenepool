@@ -1,15 +1,21 @@
 <script setup>
-import { ref, shallowRef, computed, watch, effectScope, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, shallowRef, computed, watch, provide, effectScope, nextTick, onMounted, onUnmounted } from 'vue'
 import { useGenomeLoader } from '../composables/useGenomeLoader.js'
+import { useSelection } from '../composables/useSelection.js'
+import { useClipboard } from '../composables/useClipboard.js'
+import { useContextMenu, normalizeMenuItems } from '../composables/useContextMenu.js'
+import { fetchSpanSequence } from '../utils/spanSequence.js'
 import { getGenomeZooms, collapseGeneParts, layoutGenomeLines } from '../utils/genomeLayout.js'
 import { generateArrowPath } from '../composables/useAnnotations.js'
 import { isAnnotationHidden } from '../utils/annotation.js'
 import { captionFits, fadeStops, loadAnnotationColors } from '../utils/annotationDrawing.js'
-import { Orientation } from '../utils/dna.js'
+import { Range, Orientation } from '../utils/dna.js'
 import {
   showAnnotations, hiddenTypes, showHiddenAnnotations, moduleConfigItems,
   setAnnotationTypesForSource, removeAnnotationTypeSource
 } from './AnnotationLayer.vue'
+import ContextMenu from './ContextMenu.vue'
+import SelectionLayer from './SelectionLayer.vue'
 import Toolbar from './Toolbar.vue'
 
 /**
@@ -26,10 +32,20 @@ const props = defineProps({
   initialZoom: {
     type: Number,
     default: 100000
+  },
+  /** Backend for clipboard operations, as for SequenceEditor */
+  clipboardBackend: {
+    type: Object,
+    default: null
+  },
+  /** Longest selection, in bases, that can be copied */
+  maxCopyLength: {
+    type: Number,
+    default: 1000000
   }
 })
 
-const emit = defineEmits(['annotation-click'])
+const emit = defineEmits(['annotation-click', 'select'])
 
 const LEFT_MARGIN = 100
 const RIGHT_MARGIN = 50
@@ -40,7 +56,9 @@ const FEATURE_HEIGHT = 13
 const BAR_HEIGHT = 10
 const LINE_HEIGHT = MAX_ROWS * ROW_HEIGHT + BAR_HEIGHT + 16
 const BAR_Y = MAX_ROWS * ROW_HEIGHT
+const CONTENT_HEIGHT = BAR_Y + BAR_HEIGHT
 const OVERSCAN_LINES = 3
+const DRAG_THRESHOLD = 3
 const ARROW_WIDTH = 5
 const ARROW_EDGE = 1.5
 const MIN_FADE_WIDTH = 8
@@ -71,6 +89,188 @@ const firstLine = computed(() =>
 const lastLine = computed(() =>
   Math.min(lineCount.value - 1, Math.floor((scrollTop.value + viewportHeight.value) / LINE_HEIGHT) + OVERSCAN_LINES))
 
+// --- Selection ---
+
+// SelectionLayer and useSelection expect the editor's state and graphics; these
+// supply the parts they use. Y positions are relative to the svg, which only covers
+// the lines near the viewport, so lines beyond it are held just out of sight.
+const editorState = {
+  sequenceLength: length,
+  lineCount,
+  zoomLevel: basesPerLine,
+  settings: ref({ linetopmargin: 0 }),
+  lineToPosition: (line, linePosition) => Math.min(line * basesPerLine.value + linePosition, length.value)
+}
+const graphics = {
+  metrics: computed(() => ({ lmargin: LEFT_MARGIN, charWidth: pixelsPerBase.value, lineWidth: lineWidth.value })),
+  lineHeight: ref(CONTENT_HEIGHT),
+  lineExtraHeight: ref(new Map()),
+  getLineY(line) {
+    const nearest = Math.max(firstLine.value - 1, Math.min(line, lastLine.value + 1))
+    return (nearest - firstLine.value) * LINE_HEIGHT
+  },
+  pixelToLineIndex: y => Math.max(0, Math.min(firstLine.value + Math.floor(y / LINE_HEIGHT), lineCount.value - 1)),
+  pixelToLinePosition: x => Math.round(Math.max(0, Math.min((x - LEFT_MARGIN) / pixelsPerBase.value, basesPerLine.value)))
+}
+const selection = useSelection(editorState, graphics)
+const contextMenu = useContextMenu()
+
+provide('editorState', editorState)
+provide('graphics', graphics)
+provide('selection', selection)
+provide('contextMenu', contextMenu)
+provide('selectionMenuActions', {
+  onCopy: () => copySelection(),
+  onSelectNone: () => selection.unselect(),
+  onFlip: index => selection.flip(index),
+  onSetOrientation: (index, orientation) => selection.setOrientation(index, orientation),
+  onDeleteRange: index => selection.deleteRange(index),
+  onMoveRange: (from, to) => selection.moveRange(from, to)
+})
+
+const svg = ref(null)
+const menu = ref({ visible: false, x: 0, y: 0, items: [] })
+let press = null  // The mouse press in progress: { event, position, dragging }
+let suppressClick = false
+
+const selectedRanges = computed(() => (selection.domain.value?.ranges ?? []).filter(r => r.end > r.start))
+const canCopy = computed(() => typeof props.source.fetchSequence === 'function')
+
+function positionAt(event) {
+  const { left, top } = svg.value.getBoundingClientRect()
+  return editorState.lineToPosition(
+    graphics.pixelToLineIndex(event.clientY - top),
+    graphics.pixelToLinePosition(event.clientX - left)
+  )
+}
+
+function emitSelect() {
+  emit('select', { ranges: selectedRanges.value })
+}
+
+// A drag selects from anywhere, including on top of a feature; a press without
+// movement is a click
+function handleMouseDown(event) {
+  if (event.button !== 0) return
+  event.preventDefault()
+  container.value.focus({ preventScroll: true })
+  suppressClick = false
+  press = { event, position: positionAt(event), dragging: false }
+  window.addEventListener('mousemove', handleMouseMove)
+  window.addEventListener('mouseup', handleMouseUp)
+}
+
+function handleMouseMove(event) {
+  if (!press.dragging) {
+    const moved = Math.hypot(event.clientX - press.event.clientX, event.clientY - press.event.clientY)
+    if (moved < DRAG_THRESHOLD) return
+    press.dragging = true
+    selection.startSelection(press.position, press.event.ctrlKey || press.event.metaKey)
+  }
+  selection.updateSelection(positionAt(event))
+}
+
+function stopPress() {
+  press = null
+  window.removeEventListener('mousemove', handleMouseMove)
+  window.removeEventListener('mouseup', handleMouseUp)
+}
+
+function handleMouseUp() {
+  const { event, position, dragging } = press
+  stopPress()
+  if (dragging) {
+    selection.endSelection()
+    suppressClick = true
+  } else if (event.target.closest?.('.genome-feature')) {
+    return  // handleFeatureClick follows
+  } else if (event.shiftKey) {
+    selection.extendToPosition(position)
+  } else if (!(event.ctrlKey || event.metaKey)) {
+    selection.unselect()
+  }
+  emitSelect()
+}
+
+function handleFeatureClick(event, annotation) {
+  if (suppressClick) return
+  if (event.shiftKey && selection.isSelected.value) {
+    selection.extendToSpan(annotation.span)
+  } else if (event.ctrlKey || event.metaKey) {
+    selection.extendSelection(annotation.span)
+  } else {
+    selection.select(annotation.span)
+  }
+  emit('annotation-click', { event, annotation })
+  emitSelect()
+}
+
+function handleKeyDown(event) {
+  const command = event.ctrlKey || event.metaKey
+  if (command && event.key === 'c' && selectedRanges.value.length > 0) {
+    event.preventDefault()
+    copySelection()
+  } else if (command && event.key === 'a') {
+    event.preventDefault()
+    selection.selectAll()
+    emitSelect()
+  } else if (event.key === 'Escape') {
+    selection.unselect()
+    emitSelect()
+  }
+}
+
+function handleContextMenu(event, layerTarget = null) {
+  const position = positionAt(event)
+  const rangeIndex = (selection.domain.value?.ranges ?? []).findIndex(r => r.start <= position && position < r.end)
+  const target = layerTarget ?? (rangeIndex >= 0 ? { layer: 'selection', rangeIndex } : null)
+  const items = contextMenu.buildMenu({ selection, readonly: true, targets: target ? [target] : [] })
+    .filter(item => canCopy.value || item.id !== 'copy-selection')
+  items.push({ separator: true }, { label: 'Select all', action: () => selection.selectAll() })
+  menu.value = { visible: true, x: event.clientX, y: event.clientY, items: normalizeMenuItems(items) }
+}
+
+const selectionSummary = computed(() => {
+  const ranges = selectedRanges.value
+  if (ranges.length === 0) return ''
+  const total = ranges.reduce((sum, r) => sum + r.length, 0)
+  const place = ranges.length > 2
+    ? `${ranges.length} ranges`
+    : ranges.map(r => `${(r.start + 1).toLocaleString()}..${r.end.toLocaleString()}`).join(', ')
+  return `${place} (${total.toLocaleString()} bp)`
+})
+
+// --- Copying ---
+
+const { copyPending } = useClipboard(computed(() => props.clipboardBackend))
+const copyStatus = ref(null)  // { text, failed, pending }
+let latestCopy = 0
+
+// A finished copy's message describes the selection it was made from
+watch(selectionSummary, () => {
+  if (!copyStatus.value?.pending) copyStatus.value = null
+})
+
+async function copySelection() {
+  if (!canCopy.value || selectedRanges.value.length === 0) return
+  const copyId = ++latestCopy
+  const ranges = selectedRanges.value.map(r => new Range(r.start, r.end, r.orientation))
+  const bases = ranges.reduce((sum, r) => sum + r.length, 0).toLocaleString()
+  copyStatus.value = { text: `Copying ${bases} bp…`, failed: false, pending: true }
+
+  // Rejecting a superseded copy keeps it from overwriting the newer one
+  const text = fetchSpanSequence(props.source, ranges, { maxLength: props.maxCopyLength }).then(sequence => {
+    if (copyId !== latestCopy) throw new Error('Replaced by a newer copy')
+    return sequence
+  })
+  try {
+    await copyPending(text, { selection: { ranges } })
+    if (copyId === latestCopy) copyStatus.value = { text: `Copied ${bases} bp`, failed: false }
+  } catch (e) {
+    if (copyId === latestCopy) copyStatus.value = { text: `Couldn't copy: ${e.message}`, failed: true }
+  }
+}
+
 // --- Loading ---
 
 const loader = shallowRef(null)
@@ -86,6 +286,9 @@ watch(() => props.source, source => {
   markedPosition.value = null
   gotoText.value = ''
   gotoInvalid.value = false
+  selection.unselect()
+  copyStatus.value = null
+  latestCopy++
   setScroll(0)
 }, { immediate: true })
 
@@ -249,13 +452,22 @@ function setZoom(value) {
   else scrollToPosition(position)
 }
 
+// Accepts a 1-based position, or a range such as 1,000..2,000 to select
 function handleGoto() {
-  const text = gotoText.value.replace(/[,\s]/g, '')
-  const position = Number(text)
-  gotoInvalid.value = !/^\d+$/.test(text) || position < 1 || position > length.value
+  const match = gotoText.value.replace(/[,\s]/g, '').match(/^(\d+)(?:(?:\.\.|-)(\d+))?$/)
+  const start = Number(match?.[1])
+  const end = match?.[2] === undefined ? start : Number(match[2])
+  gotoInvalid.value = !match || start < 1 || end < start || end > length.value
   if (gotoInvalid.value) return
-  markedPosition.value = position - 1
-  scrollToPosition(position - 1)
+
+  if (match[2] === undefined) {
+    markedPosition.value = start - 1
+  } else {
+    markedPosition.value = null
+    selection.select([new Range(start - 1, end, Orientation.PLUS)])
+    emitSelect()
+  }
+  scrollToPosition(start - 1)
 }
 
 // --- Sizing ---
@@ -283,12 +495,13 @@ onMounted(() => {
 
 onUnmounted(() => {
   resizeObserver?.disconnect()
+  stopPress()
   document.removeEventListener('click', closeConfigPanel)
   loaderScope?.stop()
   removeAnnotationTypeSource(typeSource)
 })
 
-defineExpose({ basesPerLine, scrollToPosition, setZoom })
+defineExpose({ basesPerLine, selection, scrollToPosition, setZoom, copySelection })
 </script>
 
 <template>
@@ -315,11 +528,10 @@ defineExpose({ basesPerLine, scrollToPosition, setZoom })
             class="goto-input"
             :class="{ invalid: gotoInvalid }"
             type="text"
-            inputmode="numeric"
-            placeholder="Go to position"
-            aria-label="Go to position"
+            placeholder="Position or range"
+            aria-label="Go to position or range"
             :aria-invalid="gotoInvalid"
-            :title="gotoInvalid ? `Enter a position from 1 to ${length.toLocaleString()}` : null"
+            :title="gotoInvalid ? `Enter a position from 1 to ${length.toLocaleString()}, or a range such as 100..200` : null"
             @input="gotoInvalid = false"
           >
         </form>
@@ -331,13 +543,17 @@ defineExpose({ basesPerLine, scrollToPosition, setZoom })
     </Toolbar>
 
     <div class="genome-body">
-      <div ref="container" class="genome-container" tabindex="0" @scroll="handleScroll">
+      <div ref="container" class="genome-container" tabindex="0" @scroll="handleScroll" @keydown="handleKeyDown">
         <div class="genome-spacer" :style="{ height: `${totalHeight}px` }">
+          <!-- SelectionLayer finds its svg by the editor-svg class -->
           <svg
-            class="genome-svg"
+            ref="svg"
+            class="genome-svg editor-svg"
             :width="LEFT_MARGIN + lineWidth + RIGHT_MARGIN"
             :height="lines.length * LINE_HEIGHT"
             :style="{ top: `${TOP_MARGIN + firstLine * LINE_HEIGHT}px` }"
+            @mousedown="handleMouseDown"
+            @contextmenu.prevent="handleContextMenu($event)"
           >
             <defs>
               <linearGradient v-for="[id, stops] in gradients" :id="id" :key="id">
@@ -377,7 +593,7 @@ defineExpose({ basesPerLine, scrollToPosition, setZoom })
                 class="genome-feature"
                 :data-annotation-id="item.id"
                 :transform="`translate(0, ${rowY(item.row)})`"
-                @click="emit('annotation-click', { event: $event, annotation: item.annotation })"
+                @click="handleFeatureClick($event, item.annotation)"
               >
                 <title>{{ describe(item.annotation) }}</title>
                 <line
@@ -409,16 +625,30 @@ defineExpose({ basesPerLine, scrollToPosition, setZoom })
                 :x1="marker.x" :x2="marker.x" y1="0" :y2="BAR_Y + BAR_HEIGHT + 4"
               />
             </g>
+            <SelectionLayer
+              @select="emitSelect"
+              @merge="emitSelect"
+              @handle-contextmenu="handleContextMenu($event.event, { layer: 'selection', rangeIndex: $event.rangeIndex, handleType: $event.handleType })"
+            />
           </svg>
         </div>
       </div>
 
+      <div v-if="selectionSummary || copyStatus" class="selection-summary" role="status">
+        {{ selectionSummary }}
+        <span v-if="copyStatus" :class="{ failed: copyStatus.failed }">{{ copyStatus.text }}</span>
+      </div>
       <div v-if="error" class="genome-status error" role="alert">
         Couldn't load some features: {{ error.message }}
         <button class="retry-button" @click="loader.retry()">Retry</button>
       </div>
       <div v-else-if="loading" class="genome-status" role="status">Loading…</div>
     </div>
+
+    <ContextMenu
+      :visible="menu.visible" :x="menu.x" :y="menu.y" :items="menu.items"
+      @close="menu.visible = false"
+    />
   </div>
 </template>
 
@@ -450,6 +680,13 @@ defineExpose({ basesPerLine, scrollToPosition, setZoom })
   position: absolute;
   left: 0;
   display: block;
+  overflow: visible;
+  user-select: none;
+}
+
+/* Let clicks reach the features underneath; the handles still take the mouse */
+.genome-viewer :deep(.selection) {
+  pointer-events: none;
 }
 
 .position-label,
@@ -500,7 +737,7 @@ defineExpose({ basesPerLine, scrollToPosition, setZoom })
 }
 
 .goto-input {
-  width: 8.5rem;
+  width: 11rem;
   padding: 0.25rem 0.5rem;
   font-size: 14px;
   border: 1px solid #ccc;
@@ -511,9 +748,21 @@ defineExpose({ basesPerLine, scrollToPosition, setZoom })
   border-color: #d32f2f;
 }
 
+.selection-summary {
+  left: 12px;
+}
+
+.selection-summary .failed {
+  color: #b71c1c;
+}
+
+.genome-status {
+  right: 24px;
+}
+
+.selection-summary,
 .genome-status {
   position: absolute;
-  right: 24px;
   bottom: 12px;
   padding: 0.4rem 0.75rem;
   font-size: 13px;

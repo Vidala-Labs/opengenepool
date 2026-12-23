@@ -1,6 +1,6 @@
 <script setup>
 import { computed, inject, ref, onMounted, onUnmounted } from 'vue'
-import { GraphicsSpan } from '../composables/useGraphics.js'
+import { GraphicsSpan, getEndFragments } from '../composables/useGraphics.js'
 import { Orientation } from '../utils/dna.js'
 import { selectionMenuItems } from './menus/selectionMenuContributor.js'
 
@@ -180,11 +180,13 @@ const selectionPaths = computed(() => {
     // In alignment mode, convert original positions to aligned positions for rendering
     const rangeForRendering = props.alignmentMode ? convertRangeToAligned(range) : range
 
-    const gSpan = new GraphicsSpan(rangeForRendering, zoom)
+    // Alignment mode draws every line's fragment; otherwise one outline is drawn
+    // from the first and last, which keeps chromosome-sized selections cheap
+    const fragments = props.alignmentMode
+      ? new GraphicsSpan(rangeForRendering, zoom).fragments
+      : getEndFragments(rangeForRendering, zoom)
+    if (fragments.length === 0) continue
 
-    if (gSpan.fragments.length === 0) continue
-
-    const fragments = gSpan.fragments
     const firstFrag = fragments[0]
     const lastFrag = fragments[fragments.length - 1]
 

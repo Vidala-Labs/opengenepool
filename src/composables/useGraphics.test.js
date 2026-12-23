@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { useEditorState } from './useEditorState.js'
-import { useGraphics, GraphicsSpan, Shell, layoutLine, sortByWidth } from './useGraphics.js'
+import { useGraphics, getEndFragments, GraphicsSpan, Shell, layoutLine, sortByWidth } from './useGraphics.js'
 import { Range, Orientation } from '../utils/dna.js'
 
 describe('useGraphics', () => {
@@ -653,5 +653,16 @@ describe('layoutLine', () => {
       // el3 moves up above el2
       expect(el3.transform.dy).toBeLessThan(el2.transform.dy)
     })
+  })
+})
+
+describe('getEndFragments', () => {
+  it('gives the first and last fragments without building the ones between', () => {
+    for (const [start, end] of [[5, 5], [100, 100], [10, 90], [10, 100], [10, 101], [0, 300], [150, 730], [200, 200]]) {
+      const range = new Range(start, end)
+      const { fragments } = new GraphicsSpan(range, 100)
+      const expected = fragments.length === 1 ? fragments : [fragments[0], fragments.at(-1)]
+      expect(getEndFragments(range, 100)).toEqual(expected)
+    }
   })
 })

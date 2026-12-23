@@ -70,6 +70,21 @@ export class GraphicsSpan {
 }
 
 /**
+ * The first and last fragments of a range (or its only one). Unlike GraphicsSpan,
+ * the cost doesn't grow with the number of lines the range covers.
+ */
+export function getEndFragments(range, zoom) {
+  const { start, end, orientation } = range
+  const startLine = Math.floor(start / zoom)
+  const endLine = Math.floor((end - 1) / zoom)
+  if (start === end || startLine === endLine) return new GraphicsSpan(range, zoom).fragments
+  return [
+    { line: startLine, start: start % zoom, end: zoom, orientation },
+    { line: endLine, start: 0, end: end - endLine * zoom, orientation }
+  ]
+}
+
+/**
  * Shell wraps an element for collision detection during layout.
  * It caches the bounding box and tracks delta movement as the
  * element is pushed up to avoid collisions.

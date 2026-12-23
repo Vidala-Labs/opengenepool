@@ -365,8 +365,19 @@ const source = {
 ```
 
 ```vue
-<GenomeViewer :source="source" :initial-zoom="100000" @annotation-click="..." />
+<GenomeViewer
+  :source="source"
+  :initial-zoom="100000"
+  :max-copy-length="1000000"
+  :clipboard-backend="clipboardBackend"
+  @annotation-click="..."
+  @select="({ ranges }) => ..."
+/>
 ```
+
+Selection uses the shared `useSelection` and `SelectionLayer`; the viewer provides
+adapters with only the `editorState`/`graphics` members they need. Copying fetches bases
+on demand, and is unavailable when the source has no `fetchSequence`.
 
 Every line has the same fixed height so that page height is known without loading
 features; those that don't fit are counted as "+N". Zoom levels whose page would exceed

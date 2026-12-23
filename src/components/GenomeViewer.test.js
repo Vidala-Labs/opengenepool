@@ -5,13 +5,15 @@ import { showAnnotations, hiddenTypes, __resetModuleState } from './AnnotationLa
 import { createInMemoryGenomeSource } from '../utils/genomeSource.js'
 import { ANNOTATION_COLORS_STORAGE_KEY } from '../utils/annotationDrawing.js'
 import { Annotation } from '../utils/annotation.js'
-import { ezSpan } from '../../test/span-helpers.js'
+import { reverseComplement } from '../utils/dna.js'
+import { ezSpan, Span, Range } from '../../test/span-helpers.js'
 
 const ann = (id, start, end, type = 'gene', caption = id) =>
   new Annotation({ id, type, caption, span: ezSpan(start, end) })
 
 let wrapper
 async function mountViewer(source, props = {}) {
+  wrapper?.unmount()
   wrapper = mount(GenomeViewer, { props: { source, ...props }, attachTo: document.body })
   await flushPromises()
   return wrapper
@@ -146,6 +148,147 @@ describe('GenomeViewer', () => {
     await flushPromises()
     expect(wrapper.find('.genome-status').exists()).toBe(false)
     expect(featureIds()).toEqual(['g'])
+  })
+
+  describe('selection', () => {
+    const SEQUENCE = 'ATCGGCTTAA'.repeat(1000)
+    const LEFT = 100  // left margin
+    let copied
+
+    // Happy DOM has no layout: the svg sits at 0,0 and 650px holds a 1000-base line
+    const at = (position, line = 0) => ({ clientX: LEFT + position * 0.65, clientY: line * 90 + 10, button: 0 })
+    const ranges = () => wrapper.vm.selection.domain.value?.ranges.map(r => [r.start, r.end, r.orientation]) ?? []
+    const key = (k, options = { ctrlKey: true }) => wrapper.find('.genome-container').trigger('keydown', { key: k, ...options })
+    async function drag(from, to, options = {}) {
+      await wrapper.find('.genome-svg').trigger('mousedown', { ...from, ...options })
+      window.dispatchEvent(new MouseEvent('mousemove', to))
+      window.dispatchEvent(new MouseEvent('mouseup', to))
+      await flushPromises()
+    }
+    async function mountWith(annotations = [], source = {}, props = {}) {
+      copied = []
+      await mountViewer(
+        { ...createInMemoryGenomeSource({ sequence: SEQUENCE, annotations }), ...source },
+        { initialZoom: 1000, clipboardBackend: { copy: ({ text }) => { copied.push(text) } }, ...props }
+      )
+    }
+
+    it('selects by dragging, across lines and in either direction', async () => {
+      await mountWith()
+      await drag(at(100), at(200, 2))
+      expect(ranges()).toEqual([[100, 2200, 1]])
+      expect(wrapper.findAll('.selection')).toHaveLength(1)
+      expect(wrapper.find('.selection-summary').text()).toContain('101..2,200')
+      expect(wrapper.find('.selection-summary').text()).toContain('2,100 bp')
+      await drag(at(500), at(300))
+      expect(ranges()).toEqual([[300, 500, -1]])
+      expect(wrapper.emitted('select').at(-1)[0].ranges).toHaveLength(1)
+    })
+
+    it('adds with ctrl, extends with shift, and clears on a plain click', async () => {
+      await mountWith()
+      await drag(at(100), at(200))
+      await drag(at(400), at(500), { ctrlKey: true })
+      expect(ranges()).toHaveLength(2)
+      await drag(at(700), at(700), { shiftKey: true })
+      expect(ranges()).toEqual([[100, 200, 1], [400, 700, 1]])
+      await drag(at(800), at(800))
+      expect(ranges()).toEqual([])
+    })
+
+    it('selects a feature with one range per exon when it is clicked', async () => {
+      await mountWith([new Annotation({ id: 'g', type: 'gene', span: new Span([new Range(100, 200, -1), new Range(300, 400, -1)]) })])
+      await wrapper.find('.genome-feature').trigger('click')
+      expect(ranges()).toEqual([[100, 200, -1], [300, 400, -1]])
+    })
+
+    it('stays cheap when everything is selected', async () => {
+      await mountViewer(createInMemoryGenomeSource({ length: 100000000 }), { initialZoom: 1000 })
+      await key('a')
+      expect(ranges()).toEqual([[0, 100000000, 1]])
+      expect(wrapper.findAll('.selection')).toHaveLength(1)
+      await key('Escape', {})
+      expect(ranges()).toEqual([])
+    })
+
+    it('copies the selection in coding order', async () => {
+      await mountWith()
+      await drag(at(110), at(100))
+      await key('c')
+      await flushPromises()
+      expect(copied).toEqual([reverseComplement(SEQUENCE.slice(100, 110))])
+      expect(wrapper.find('.selection-summary').text()).toContain('Copied')
+    })
+
+    it('drops the copied message once something else is selected', async () => {
+      await mountWith()
+      await drag(at(100), at(110))
+      await key('c')
+      await flushPromises()
+      expect(wrapper.find('.selection-summary').text()).toContain('Copied')
+      await drag(at(300), at(400))
+      expect(wrapper.find('.selection-summary').text()).not.toContain('Copied')
+    })
+
+    it('explains why a copy failed', async () => {
+      await mountWith([], {}, { maxCopyLength: 50 })
+      await drag(at(100), at(200))
+      await key('c')
+      await flushPromises()
+      expect(copied).toEqual([])
+      expect(wrapper.find('.selection-summary').text()).toContain('limit')
+
+      await mountWith([], { fetchSequence: async () => { throw new Error('offline') } })
+      await drag(at(100), at(200))
+      await key('c')
+      await flushPromises()
+      expect(wrapper.find('.selection-summary').text()).toContain('offline')
+    })
+
+    it('finishes a slow copy after the selection changes, unless a newer copy replaces it', async () => {
+      const pending = []
+      await mountWith([], { fetchSequence: () => new Promise(r => pending.push(r)) })
+      await drag(at(100), at(110))
+      await key('c')
+      await drag(at(300), at(305))
+      pending[0]('A'.repeat(10))
+      await flushPromises()
+      expect(copied).toEqual(['A'.repeat(10)])
+
+      await key('c')
+      await drag(at(500), at(520))
+      await key('c')
+      pending[2]('G'.repeat(20))
+      pending[1]('TTTTT')
+      await flushPromises()
+      expect(copied).toEqual(['A'.repeat(10), 'G'.repeat(20)])
+      expect(wrapper.find('.selection-summary').text()).toContain('Copied 20 bp')
+    })
+
+    it('offers copy in the context menu only when the source has bases', async () => {
+      await mountWith()
+      await drag(at(100), at(200))
+      await wrapper.find('.genome-svg').trigger('contextmenu', at(150))
+      expect(wrapper.find('.context-menu').text()).toContain('Copy selection')
+      expect(wrapper.find('.context-menu').text()).toContain('Flip strand')
+      expect(wrapper.find('.context-menu').text()).not.toContain('Delete')
+
+      await mountWith([], { fetchSequence: undefined })
+      await drag(at(100), at(200))
+      await wrapper.find('.genome-svg').trigger('contextmenu', at(150))
+      expect(wrapper.find('.context-menu').text()).not.toContain('Copy')
+      expect(wrapper.find('.context-menu').text()).toContain('Select none')
+    })
+
+    it('selects a typed range exactly', async () => {
+      await mountWith()
+      await wrapper.find('.goto-input').setValue('1,001..2,000')
+      await wrapper.find('.goto-form').trigger('submit')
+      expect(ranges()).toEqual([[1000, 2000, 1]])
+      await wrapper.find('.goto-input').setValue('300..200')
+      await wrapper.find('.goto-form').trigger('submit')
+      expect(wrapper.find('.goto-input').attributes('aria-invalid')).toBe('true')
+    })
   })
 
   it('starts over when given a different source', async () => {
