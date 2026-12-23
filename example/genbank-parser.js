@@ -76,6 +76,10 @@ function convertLocation(location) {
   return new Span([convertSingleLocation(loc, isComplement)])
 }
 
+function hasOpenParenthesis(location) {
+  return location.split('(').length > location.split(')').length
+}
+
 /**
  * Parse a GenBank file string into a sequence object
  * @param {string} text - Raw GenBank file content
@@ -156,7 +160,11 @@ export function parseGenBank(text) {
         if (currentFeature) {
           result.annotations.push(currentFeature)
         }
-        const rawLocation = featureMatch[2].trim()
+        // A long join() wraps onto further lines until its parentheses close
+        let rawLocation = featureMatch[2].trim()
+        while (hasOpenParenthesis(rawLocation) && /^ {21}[^/\s]/.test(lines[i + 1] ?? '')) {
+          rawLocation += lines[++i].trim()
+        }
         currentFeature = {
           id: `ann-${result.annotations.length}`,
           type: featureMatch[1],

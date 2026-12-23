@@ -330,3 +330,25 @@ describe('GenBank round-trip', () => {
     expect(parsed.metadata.circular).toBe(true)
   })
 })
+
+describe('GenBank locations wrapped across lines', () => {
+  it('joins continuation lines and still reads the qualifiers that follow', () => {
+    const { annotations } = parseGenBank(`LOCUS       WRAP                    2000 bp    DNA     linear   SYN 01-JAN-2000
+FEATURES             Location/Qualifiers
+     mRNA            complement(join(<101..200,301..400,
+                     501..600,
+                     701..>800))
+                     /product="wrapped"
+     gene            901..950
+                     /gene="next"
+ORIGIN
+//
+`)
+    expect(annotations.map(a => a.caption)).toEqual(['wrapped', 'next'])
+    const { ranges } = annotations[0].span
+    expect(ranges.map(r => [r.start, r.end])).toEqual([[100, 200], [300, 400], [500, 600], [700, 800]])
+    expect(ranges.every(r => r.orientation === -1)).toBe(true)
+    expect(ranges[0].startIndefinite).toBe(true)
+    expect(ranges[3].endIndefinite).toBe(true)
+  })
+})
