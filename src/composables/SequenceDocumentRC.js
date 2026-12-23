@@ -1,5 +1,5 @@
 import { computed, shallowRef } from 'vue'
-import { Span, Range, reverseComplement } from '../utils/dna.js'
+import { Span, Range, inCodingOrder, reverseComplement } from '../utils/dna.js'
 
 /**
  * A reverse-complement *view* of a backing SequenceDocument.
@@ -44,8 +44,11 @@ export class SequenceDocumentRC {
     )
   }
 
+  // Reflection doesn't change the order a feature is read in, but all-minus spans are
+  // listed backwards. inCodingOrder is its own inverse, so it also restores that listing.
   _rcSpan(span, n) {
-    return new Span(span.ranges.map(r => this._rcRange(r, n)))
+    const reflected = inCodingOrder(span.ranges).map(r => this._rcRange(r, n))
+    return new Span(inCodingOrder(reflected))
   }
 
   /**

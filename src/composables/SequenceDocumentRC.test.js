@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { effect } from 'vue'
 import { SequenceDocument } from './SequenceDocument.js'
 import { SequenceDocumentRC } from './SequenceDocumentRC.js'
-import { Span, Range, Orientation, reverseComplement } from '../utils/dna.js'
+import { Span, Range, Orientation, reverseComplement, iterateSequence } from '../utils/dna.js'
 import { Annotation } from '../utils/annotation.js'
 
 function makeInner(sequence = 'ATGGCCATTGTAATGGGCCGCTGAAA', annotations = [], opts = {}) {
@@ -172,6 +172,45 @@ describe('SequenceDocumentRC', () => {
       expect(inner.annotations[0].span.ranges[0].start).toBe(14)
       expect(inner.annotations[0].span.ranges[0].end).toBe(18)
       expect(inner.annotations[0].span.ranges[0].orientation).toBe(Orientation.MINUS)
+    })
+  })
+
+  describe('spliced annotations', () => {
+    const SEQ = 'ATGAAACCCGTTTGGGCATTCA'
+    const SPANS = ['0..6 + 10..16', '(0..6) + (10..16)', '0..6 + (10..16)', '(10..16) + 0..6', '10..16 + 0..6', '[0..6] + [10..16]']
+    const open = fenced => {
+      const inner = new SequenceDocument({
+        sequence: SEQ, annotations: [new Annotation({ id: 'g', type: 'CDS', span: Span.parse(fenced) })]
+      })
+      return { inner, rc: new SequenceDocumentRC(inner) }
+    }
+    const read = doc => [...iterateSequence(doc.getAnnotation('g').span, doc.sequence)].map(b => b.letter).join('')
+    // Undirected ranges have no strand to invert, so their letters do differ
+    const directed = SPANS.filter(s => !s.includes('['))
+
+    it.each(directed)('reads the same coding sequence as the original for %s', fenced => {
+      const { inner, rc } = open(fenced)
+      expect(read(rc)).toBe(read(inner))
+    })
+
+    it.each(SPANS)('saves %s back unchanged', async fenced => {
+      const { inner, rc } = open(fenced)
+      const { span } = rc.getAnnotation('g')
+      await rc.updateAnnotation({ id: 'g', caption: 'renamed', span })
+      expect(inner.getAnnotation('g').caption).toBe('renamed')
+      expect(inner.getAnnotation('g').span.toJSON()).toBe(fenced)
+
+      rc.setAnnotations(rc.annotations)
+      expect(inner.getAnnotation('g').span.toJSON()).toBe(fenced)
+    })
+
+    it('stores a new spliced annotation in the original with the same coding sequence', async () => {
+      const { inner, rc } = open('0..6')
+      await rc.addAnnotation({ type: 'CDS', caption: 'new', span: Span.parse('2..5 + 9..15') })
+      const added = inner.annotations.find(a => a.caption === 'new')
+      expect(added.span.toJSON()).toBe('(7..13) + (17..20)')
+      expect([...iterateSequence(added.span, SEQ)].map(b => b.letter).join(''))
+        .toBe(rc.sequence.slice(2, 5) + rc.sequence.slice(9, 15))
     })
   })
 
