@@ -1,0 +1,484 @@
+<script setup>
+import { ref, shallowRef, computed, watch, effectScope, nextTick, onMounted, onUnmounted } from 'vue'
+import { useGenomeLoader } from '../composables/useGenomeLoader.js'
+import { getGenomeZooms, collapseGeneParts, layoutGenomeLines } from '../utils/genomeLayout.js'
+import { getAnnotationColor, isAnnotationHidden } from '../utils/annotation.js'
+import { Orientation } from '../utils/dna.js'
+import {
+  showAnnotations, hiddenTypes, showHiddenAnnotations, moduleConfigItems,
+  setAnnotationTypesForSource, removeAnnotationTypeSource
+} from './AnnotationLayer.vue'
+import Toolbar from './Toolbar.vue'
+
+/**
+ * Read-only feature map for chromosome-scale sequences. Bases are never drawn,
+ * and only the features near the visible lines are requested from the source.
+ */
+const props = defineProps({
+  /** GenomeSource to display (see utils/genomeSource.js) */
+  source: {
+    type: Object,
+    required: true
+  },
+  /** Bases per line to start at; the closest available level is used */
+  initialZoom: {
+    type: Number,
+    default: 100000
+  }
+})
+
+const emit = defineEmits(['annotation-click'])
+
+const LEFT_MARGIN = 100
+const RIGHT_MARGIN = 50
+const TOP_MARGIN = 12
+const MAX_ROWS = 4
+const ROW_HEIGHT = 16
+const FEATURE_HEIGHT = 13
+const BAR_HEIGHT = 10
+const LINE_HEIGHT = MAX_ROWS * ROW_HEIGHT + BAR_HEIGHT + 16
+const BAR_Y = MAX_ROWS * ROW_HEIGHT
+const OVERSCAN_LINES = 3
+const ARROW_WIDTH = 5
+const CAPTION_CHAR_WIDTH = 6.5
+// From this many bases per line, a gene's mRNA and CDS are not drawn separately
+const COLLAPSE_GENES_FROM = 50000
+const HELP_TEXT = 'Scroll to move along the genome, and use Zoom to change the bases shown per line. Darker areas of the grey bar contain features too small to draw.'
+
+const container = ref(null)
+const viewportWidth = ref(800)
+const viewportHeight = ref(600)
+const scrollTop = ref(0)
+const basesPerLine = ref(1)
+const configPanelOpen = ref(false)
+const gotoText = ref('')
+const gotoInvalid = ref(false)
+const markedPosition = ref(null)
+
+const length = computed(() => props.source.length)
+const zooms = computed(() => getGenomeZooms(length.value, LINE_HEIGHT))
+const lineCount = computed(() => Math.ceil(length.value / basesPerLine.value))
+const lineWidth = computed(() => Math.max(100, viewportWidth.value - LEFT_MARGIN - RIGHT_MARGIN))
+const pixelsPerBase = computed(() => lineWidth.value / basesPerLine.value)
+const totalHeight = computed(() => TOP_MARGIN + lineCount.value * LINE_HEIGHT)
+
+const firstLine = computed(() =>
+  Math.max(0, Math.floor((scrollTop.value - TOP_MARGIN) / LINE_HEIGHT) - OVERSCAN_LINES))
+const lastLine = computed(() =>
+  Math.min(lineCount.value - 1, Math.floor((scrollTop.value + viewportHeight.value) / LINE_HEIGHT) + OVERSCAN_LINES))
+
+// --- Loading ---
+
+const loader = shallowRef(null)
+let loaderScope = null
+
+watch(() => props.source, source => {
+  loaderScope?.stop()
+  loaderScope = effectScope(true)
+  loader.value = loaderScope.run(() => useGenomeLoader(source))
+
+  const distance = zoom => Math.abs(Math.log(zoom.value / props.initialZoom))
+  basesPerLine.value = zooms.value.reduce((best, zoom) => distance(zoom) < distance(best) ? zoom : best).value
+  markedPosition.value = null
+  gotoText.value = ''
+  gotoInvalid.value = false
+  setScroll(0)
+}, { immediate: true })
+
+watch([loader, firstLine, lastLine, basesPerLine], () => {
+  loader.value.setWindow(firstLine.value * basesPerLine.value, (lastLine.value + 1) * basesPerLine.value, basesPerLine.value)
+}, { immediate: true })
+
+const loading = computed(() => loader.value.loading.value)
+const error = computed(() => loader.value.error.value)
+
+// --- Drawing ---
+
+const typeSource = Symbol('genome-viewer-types')
+watch(() => loader.value.annotations.value, annotations => {
+  setAnnotationTypesForSource(typeSource, annotations.map(a => a.type))
+}, { immediate: true })
+
+const visibleAnnotations = computed(() => {
+  if (!showAnnotations.value) return []
+  const visible = loader.value.annotations.value.filter(a =>
+    !hiddenTypes.value.has(a.type) && (showHiddenAnnotations.value || !isAnnotationHidden(a)))
+  return basesPerLine.value >= COLLAPSE_GENES_FROM ? collapseGeneParts(visible) : visible
+})
+
+const lines = computed(() => layoutGenomeLines({
+  annotations: visibleAnnotations.value,
+  bins: showAnnotations.value ? loader.value.bins.value : [],
+  firstLine: firstLine.value,
+  lastLine: lastLine.value,
+  basesPerLine: basesPerLine.value,
+  pixelsPerBase: pixelsPerBase.value,
+  length: length.value,
+  maxRows: MAX_ROWS
+}))
+
+// Rows stack upward from the bar
+function rowY(row) {
+  return BAR_Y - (row + 1) * ROW_HEIGHT
+}
+
+// Outline of one segment, pointed if it carries the feature's 3' end
+function segmentPath(item, index) {
+  const { x, width } = item.segments[index]
+  const right = x + width
+  const middle = FEATURE_HEIGHT / 2
+  const tip = Math.min(ARROW_WIDTH, width)
+  const { orientation } = item.annotation
+
+  if (orientation === Orientation.PLUS && item.isEnd && index === lastSegment(item)) {
+    return `M ${x} 0 H ${right - tip} L ${right} ${middle} L ${right - tip} ${FEATURE_HEIGHT} H ${x} Z`
+  }
+  if (orientation === Orientation.MINUS && item.isStart && index === firstSegment(item)) {
+    return `M ${right} 0 H ${x + tip} L ${x} ${middle} L ${x + tip} ${FEATURE_HEIGHT} H ${right} Z`
+  }
+  return `M ${x} 0 H ${right} V ${FEATURE_HEIGHT} H ${x} Z`
+}
+
+// Minus-strand spans may list their ranges in either order, so go by position
+function firstSegment({ segments }) {
+  return segments.reduce((best, s, i) => s.x < segments[best].x ? i : best, 0)
+}
+
+function lastSegment({ segments }) {
+  return segments.reduce((best, s, i) => s.x + s.width > segments[best].x + segments[best].width ? i : best, 0)
+}
+
+// Captions go in the widest segment, where they won't cross an intron
+function captionX(item) {
+  const { caption } = item.annotation
+  if (!caption || item.segments.length === 0) return null
+  const widest = item.segments.reduce((best, s) => s.width > best.width ? s : best)
+  const textWidth = caption.length * CAPTION_CHAR_WIDTH
+  return textWidth + 2 * ARROW_WIDTH <= widest.width ? widest.x + widest.width / 2 : null
+}
+
+function describe({ caption, type, span }) {
+  return `${caption ? `${caption} (${type})` : type}\n${span.toGenBank()}`
+}
+
+function densityOpacity(count) {
+  return 0.15 + 0.75 * count / (count + 5)
+}
+
+const marker = computed(() => {
+  if (markedPosition.value === null) return null
+  const index = Math.floor(markedPosition.value / basesPerLine.value)
+  return { index, x: (markedPosition.value % basesPerLine.value + 0.5) * pixelsPerBase.value }
+})
+
+// --- Navigation ---
+
+function handleScroll() {
+  scrollTop.value = container.value.scrollTop
+}
+
+function setScroll(top) {
+  scrollTop.value = Math.max(0, Math.min(top, totalHeight.value - viewportHeight.value))
+  // The page must reach its new height before the browser will accept the offset
+  nextTick(() => {
+    if (container.value) container.value.scrollTop = scrollTop.value
+  })
+}
+
+/** Scroll a 0-based position to the middle of the view. */
+function scrollToPosition(position) {
+  const line = Math.floor(position / basesPerLine.value)
+  setScroll(TOP_MARGIN + (line + 0.5) * LINE_HEIGHT - viewportHeight.value / 2)
+}
+
+/** Change the zoom, keeping the same place in view. Ignores levels not on offer. */
+function setZoom(value) {
+  if (!zooms.value.some(zoom => zoom.value === value)) return
+
+  // Hold on to the marked position if it's in view, or else the middle line
+  const markedLine = marker.value?.index
+  const markerVisible = markedLine >= firstLine.value && markedLine <= lastLine.value
+  const middle = Math.floor((scrollTop.value + viewportHeight.value / 2 - TOP_MARGIN) / LINE_HEIGHT)
+  const atTop = scrollTop.value === 0
+  const position = markerVisible
+    ? markedPosition.value
+    : Math.min((middle + 0.5) * basesPerLine.value, length.value - 1)
+
+  basesPerLine.value = value
+  if (atTop && !markerVisible) setScroll(0)
+  else scrollToPosition(position)
+}
+
+function handleGoto() {
+  const text = gotoText.value.replace(/[,\s]/g, '')
+  const position = Number(text)
+  gotoInvalid.value = !/^\d+$/.test(text) || position < 1 || position > length.value
+  if (gotoInvalid.value) return
+  markedPosition.value = position - 1
+  scrollToPosition(position - 1)
+}
+
+// --- Sizing ---
+
+let resizeObserver = null
+
+function measure() {
+  if (!container.value) return
+  viewportWidth.value = container.value.clientWidth || viewportWidth.value
+  viewportHeight.value = container.value.clientHeight || viewportHeight.value
+}
+
+function closeConfigPanel() {
+  configPanelOpen.value = false
+}
+
+onMounted(() => {
+  measure()
+  if (typeof ResizeObserver === 'function') {
+    resizeObserver = new ResizeObserver(measure)
+    resizeObserver.observe(container.value)
+  }
+  document.addEventListener('click', closeConfigPanel)
+})
+
+onUnmounted(() => {
+  resizeObserver?.disconnect()
+  document.removeEventListener('click', closeConfigPanel)
+  loaderScope?.stop()
+  removeAnnotationTypeSource(typeSource)
+})
+
+defineExpose({ basesPerLine, scrollToPosition, setZoom })
+</script>
+
+<template>
+  <div class="genome-viewer">
+    <Toolbar
+      :zoom-level="basesPerLine"
+      :available-zooms="zooms"
+      :help-text="HELP_TEXT"
+      :config-panel-open="configPanelOpen"
+      :config-items="moduleConfigItems"
+      @zoom-change="setZoom"
+      @toggle-config="configPanelOpen = !configPanelOpen"
+    >
+      <template #title>
+        <slot name="title">{{ length.toLocaleString() }} bp</slot>
+      </template>
+      <template v-if="$slots.info" #info>
+        <slot name="info" />
+      </template>
+      <template #toolbar>
+        <form class="goto-form" @submit.prevent="handleGoto">
+          <input
+            v-model="gotoText"
+            class="goto-input"
+            :class="{ invalid: gotoInvalid }"
+            type="text"
+            inputmode="numeric"
+            placeholder="Go to position"
+            aria-label="Go to position"
+            :aria-invalid="gotoInvalid"
+            :title="gotoInvalid ? `Enter a position from 1 to ${length.toLocaleString()}` : null"
+            @input="gotoInvalid = false"
+          >
+        </form>
+        <slot name="toolbar" />
+      </template>
+      <template #config>
+        <slot name="config" />
+      </template>
+    </Toolbar>
+
+    <div class="genome-body">
+      <div ref="container" class="genome-container" tabindex="0" @scroll="handleScroll">
+        <div class="genome-spacer" :style="{ height: `${totalHeight}px` }">
+          <svg
+            class="genome-svg"
+            :width="LEFT_MARGIN + lineWidth + RIGHT_MARGIN"
+            :height="lines.length * LINE_HEIGHT"
+            :style="{ top: `${TOP_MARGIN + firstLine * LINE_HEIGHT}px` }"
+          >
+            <g
+              v-for="line in lines"
+              :key="line.index"
+              class="genome-line"
+              :data-line="line.index"
+              :transform="`translate(${LEFT_MARGIN}, ${(line.index - firstLine) * LINE_HEIGHT})`"
+            >
+              <text class="position-label" x="-10" :y="BAR_Y + BAR_HEIGHT - 1" text-anchor="end">
+                {{ (line.start + 1).toLocaleString() }}
+              </text>
+              <rect
+                class="genome-bar" x="0" :y="BAR_Y"
+                :width="(line.end - line.start) * pixelsPerBase" :height="BAR_HEIGHT"
+              />
+              <rect
+                v-for="bin in line.bins"
+                :key="bin.x"
+                class="density-bin"
+                :x="bin.x" :y="BAR_Y" :width="bin.width" :height="BAR_HEIGHT"
+                :opacity="densityOpacity(bin.count)"
+              >
+                <title>{{ bin.count }} small {{ bin.count === 1 ? 'feature' : 'features' }}: zoom in to see</title>
+              </rect>
+
+              <g
+                v-for="item in line.items"
+                :key="item.id"
+                class="genome-feature"
+                :data-annotation-id="item.id"
+                :transform="`translate(0, ${rowY(item.row)})`"
+                @click="emit('annotation-click', { event: $event, annotation: item.annotation })"
+              >
+                <title>{{ describe(item.annotation) }}</title>
+                <line
+                  v-if="item.annotation.span.ranges.length > 1"
+                  class="intron"
+                  :x1="item.x" :x2="item.x + item.width" :y1="FEATURE_HEIGHT / 2" :y2="FEATURE_HEIGHT / 2"
+                  :stroke="getAnnotationColor(item.annotation.type)"
+                />
+                <path
+                  v-for="(segment, i) in item.segments"
+                  :key="i"
+                  :d="segmentPath(item, i)"
+                  :fill="getAnnotationColor(item.annotation.type)"
+                />
+                <text
+                  v-if="captionX(item) !== null"
+                  class="feature-caption" :x="captionX(item)" :y="FEATURE_HEIGHT - 3" text-anchor="middle"
+                >{{ item.annotation.caption }}</text>
+              </g>
+
+              <text v-if="line.hiddenCount" class="more-features" :x="lineWidth + 6" :y="BAR_Y - 4">
+                +{{ line.hiddenCount }}
+                <title>{{ line.hiddenCount }} more here: zoom in to see</title>
+              </text>
+              <line
+                v-if="marker?.index === line.index"
+                class="position-marker"
+                :x1="marker.x" :x2="marker.x" y1="0" :y2="BAR_Y + BAR_HEIGHT + 4"
+              />
+            </g>
+          </svg>
+        </div>
+      </div>
+
+      <div v-if="error" class="genome-status error" role="alert">
+        Couldn't load some features: {{ error.message }}
+        <button class="retry-button" @click="loader.retry()">Retry</button>
+      </div>
+      <div v-else-if="loading" class="genome-status" role="status">Loading…</div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.genome-viewer {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  font-family: system-ui, -apple-system, sans-serif;
+}
+
+.genome-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.genome-container {
+  height: 100%;
+  overflow: auto;
+  background: white;
+}
+
+.genome-spacer {
+  position: relative;
+}
+
+.genome-svg {
+  position: absolute;
+  left: 0;
+  display: block;
+}
+
+.position-label,
+.more-features {
+  font-size: 11px;
+  fill: #666;
+}
+
+.genome-bar {
+  fill: #e0e0e0;
+}
+
+.density-bin {
+  fill: #455a64;
+}
+
+.genome-feature {
+  cursor: pointer;
+}
+
+.genome-feature path {
+  opacity: 0.7;
+}
+
+.genome-feature:hover path {
+  opacity: 1;
+}
+
+.intron {
+  stroke-width: 1.5;
+}
+
+.feature-caption {
+  font-size: 10px;
+  fill: black;
+  pointer-events: none;
+}
+
+.position-marker {
+  stroke: #d32f2f;
+  stroke-width: 1.5;
+  pointer-events: none;
+}
+
+.goto-form {
+  display: inline-flex;
+}
+
+.goto-input {
+  width: 8.5rem;
+  padding: 0.25rem 0.5rem;
+  font-size: 14px;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+}
+
+.goto-input.invalid {
+  border-color: #d32f2f;
+}
+
+.genome-status {
+  position: absolute;
+  right: 24px;
+  bottom: 12px;
+  padding: 0.4rem 0.75rem;
+  font-size: 13px;
+  color: #555;
+  background: white;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+}
+
+.genome-status.error {
+  color: #b71c1c;
+  border-color: #e57373;
+}
+
+.retry-button {
+  margin-left: 0.5rem;
+}
+</style>

@@ -106,7 +106,7 @@ function alignWithCurrent() {
     <input
       ref="fileInput"
       type="file"
-      accept=".gb,.gbk,.genbank,.txt"
+      accept=".gb,.gbk,.genbank,.txt,.gz"
       style="display: none"
       @change="handleFileChange"
     />
@@ -138,7 +138,7 @@ function alignWithCurrent() {
       <input
         ref="fileInput"
         type="file"
-        accept=".gb,.gbk,.genbank,.txt"
+        accept=".gb,.gbk,.genbank,.txt,.gz"
         style="display: none"
         @change="handleFileChange"
       />

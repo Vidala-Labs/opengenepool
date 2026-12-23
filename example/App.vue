@@ -1,9 +1,11 @@
 <script setup>
-import { ref, shallowRef, computed, watch, onMounted } from 'vue'
+import { ref, shallowRef, computed, watch, onMounted, toRaw } from 'vue'
 import SequenceEditor from '../src/components/SequenceEditor.vue'
 import AlignmentEditor from '../src/components/AlignmentEditor.vue'
+import GenomeViewer from '../src/components/GenomeViewer.vue'
 import { SequenceDocument } from '../src/composables/SequenceDocument.js'
 import { Span, Range } from '../src/utils/dna.js'
+import { createInMemoryGenomeSource } from '../src/utils/genomeSource.js'
 import Sidebar from './Sidebar.vue'
 import { ArrowDownTrayIcon, DocumentDuplicateIcon } from '@heroicons/vue/24/outline'
 import { listSequences, getSequence, saveSequence, deleteSequence, isEmpty } from './db.js'
@@ -70,11 +72,18 @@ function normalizeSequenceData(data) {
 const targetDoc = shallowRef(null)
 const queryDoc = shallowRef(null)
 
+// Sequences too long for SequenceEditor open in the read-only GenomeViewer instead
+const GENOME_LENGTH = 500000
+const genomeSource = computed(() => {
+  const data = toRaw(currentSequenceData.value)
+  return data?.sequence?.length >= GENOME_LENGTH ? createInMemoryGenomeSource(data) : null
+})
+
 // Watch for changes to currentSequenceData ID and create new document only when needed
 watch(
   () => currentSequenceData.value?.id,
   (newId, oldId) => {
-    if (!currentSequenceData.value) {
+    if (!currentSequenceData.value || genomeSource.value) {
       targetDoc.value = null
       return
     }
@@ -262,7 +271,10 @@ async function handleDelete(id) {
 
 async function handleUpload(file) {
   try {
-    const text = await file.text()
+    const stream = file.name.endsWith('.gz')
+      ? file.stream().pipeThrough(new DecompressionStream('gzip'))
+      : null
+    const text = stream ? await new Response(stream).text() : await file.text()
     const parsed = parseGenBank(text)
 
     // Use filename (without extension) as fallback name
@@ -324,6 +336,13 @@ const hasMetadata = computed(() => {
         <p class="placeholder-mobile">Please select a sequence above</p>
         <p class="mobile-note">Note: Some features may not have a good user experience on mobile devices.</p>
       </div>
+      <!-- GenomeViewer - read-only map for chromosome-scale sequences -->
+      <GenomeViewer v-else-if="genomeSource" :key="currentSequenceData.id" :source="genomeSource">
+        <template #title>
+          <strong class="title-display">{{ displayTitle }}</strong>
+          &mdash; {{ genomeSource.length.toLocaleString() }} bp
+        </template>
+      </GenomeViewer>
       <!-- AlignmentEditor - used when comparing two sequences (tested in AlignmentEditor.test.js) -->
       <AlignmentEditor
         v-else-if="queryDoc"

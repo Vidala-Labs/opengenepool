@@ -45,7 +45,7 @@ describe('createInMemoryGenomeSource', () => {
     })
 
     it('summarizes features too small to see, and keeps larger ones', async () => {
-      // 100 kb per line: 1 kb bins, and features under 200 bases are summarized
+      // 100 kb per line: 1 kb bins, and features under 500 bases are summarized
       const source = createInMemoryGenomeSource({
         length: 1000000,
         annotations: [ann('tiny1', [100, 150]), ann('tiny2', [900, 950]), ann('tiny3', [5000, 5010]), ann('big', [2000, 9000])]

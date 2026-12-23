@@ -49,8 +49,8 @@ example/             # Working example app with GenBank import/export
 
 ### Single editor per page (CONSTRAINT)
 
-**Only one editor instance (`SequenceEditor`, `CircularEditor`, or `AlignmentEditor`)
-is supported per page.** Annotation-display state — visibility toggle, hidden types,
+**Only one editor instance (`SequenceEditor`, `CircularEditor`, `AlignmentEditor`, or
+`GenomeViewer`) is supported per page.** Annotation-display state — visibility toggle, hidden types,
 "reveal hidden", the known-types set, and color overrides — lives at **module scope**
 in `src/components/AnnotationLayer.vue` (`showAnnotations`, `hiddenTypes`,
 `showHiddenAnnotations`, `allAnnotationTypes`, `annotationColorsRef`, `instanceCount`).
@@ -345,6 +345,32 @@ const result = align('ATCGATCG', 'ATCGAATCG', {
 //   identity: 88.9
 // }
 ```
+
+### Genome Viewer
+
+`GenomeViewer` is a read-only feature map for chromosome-scale sequences (tested at
+100 Mb). It never draws bases, renders only the lines near the viewport, and requests
+features by range from a `GenomeSource`:
+
+```javascript
+const source = createInMemoryGenomeSource({ length, annotations, sequence })
+// or a custom source backed by a server:
+const source = {
+  length,
+  // Return { annotations, bins }. Features too small to draw at this zoom belong in
+  // bins ({ start, end, count }), each counted once, by its start position.
+  fetchAnnotations: async (start, end, { basesPerLine, signal }) => ({ annotations, bins }),
+  fetchSequence: async (start, end) => '...'  // optional, plus strand
+}
+```
+
+```vue
+<GenomeViewer :source="source" :initial-zoom="100000" @annotation-click="..." />
+```
+
+Every line has the same fixed height so that page height is known without loading
+features; those that don't fit are counted as "+N". Zoom levels whose page would exceed
+browser element-height limits are not offered.
 
 ## Backend Adapter Protocol
 

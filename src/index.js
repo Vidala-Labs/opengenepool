@@ -6,6 +6,7 @@
 // Components
 export { default as SequenceEditor } from './components/SequenceEditor.vue'
 export { default as AlignmentEditor } from './components/AlignmentEditor.vue'
+export { default as GenomeViewer } from './components/GenomeViewer.vue'
 export { default as AnnotationLayer } from './components/AnnotationLayer.vue'
 
 // Composables
@@ -31,6 +32,8 @@ export {
   ANNOTATION_COLORS,
   getAnnotationColor
 } from './utils/annotation.js'
+
+export { createInMemoryGenomeSource } from './utils/genomeSource.js'
 
 export {
   align,

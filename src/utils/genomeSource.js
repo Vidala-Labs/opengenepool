@@ -20,9 +20,9 @@ import { Span } from './dna.js'
  *   adjacent ranges never count the same feature twice.
  */
 
-// At a given zoom, features narrower than 1/500 of a line are summarized into
-// bins 1/100 of a line wide (roughly 2px and 8px on a typical display).
-const MIN_FEATURE_FRACTION = 500
+// At a given zoom, features narrower than 1/200 of a line are summarized into
+// bins 1/100 of a line wide (roughly 5px and 10px on a typical display).
+const MIN_FEATURE_FRACTION = 200
 const BINS_PER_LINE = 100
 
 function toAnnotation(annotation) {
