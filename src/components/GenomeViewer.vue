@@ -6,6 +6,7 @@ import { useClipboard } from '../composables/useClipboard.js'
 import { useContextMenu, normalizeMenuItems } from '../composables/useContextMenu.js'
 import { getStretches } from '../utils/circularSpan.js'
 import { fetchSpanSequence } from '../utils/spanSequence.js'
+import { translateCodingRegion } from '../utils/translation.js'
 import { getGenomeZooms, collapseGeneParts, layoutGenomeLines } from '../utils/genomeLayout.js'
 import { generateArrowPath } from '../composables/useAnnotations.js'
 import { isAnnotationHidden } from '../utils/annotation.js'
@@ -225,12 +226,15 @@ function handleKeyDown(event) {
   }
 }
 
-function handleContextMenu(event, layerTarget = null) {
+function handleContextMenu(event, { layerTarget = null, annotation = null } = {}) {
   const base = baseAt(event)
   const rangeIndex = (selection.domain.value?.ranges ?? []).findIndex(r => r.start <= base && base < r.end)
   const target = layerTarget ?? (rangeIndex >= 0 ? { layer: 'selection', rangeIndex } : null)
   const items = contextMenu.buildMenu({ selection, readonly: true, targets: target ? [target] : [] })
     .filter(item => canCopy.value || item.id !== 'copy-selection')
+  if (annotation && canTranslate(annotation)) {
+    items.push({ separator: true }, { id: 'copy-translation', label: 'Copy translation', action: () => copyTranslation(annotation) })
+  }
   if (items.length === 0) return
   menu.value = { visible: true, x: event.clientX, y: event.clientY, items: normalizeMenuItems(items) }
 }
@@ -256,24 +260,51 @@ watch(selectionSummary, () => {
   if (!copyStatus.value?.pending) copyStatus.value = null
 })
 
-async function copySelection() {
-  if (!canCopy.value || selectedRanges.value.length === 0) return
+/** Copy the bases of some ranges, or what `convert` makes of them. */
+async function copyRanges(ranges, { convert = bases => bases, describeCopy, payload }) {
   const copyId = ++latestCopy
-  const ranges = selectedRanges.value.map(r => new Range(r.start, r.end, r.orientation))
-  const bases = ranges.reduce((sum, r) => sum + r.length, 0).toLocaleString()
-  copyStatus.value = { text: `Copying ${bases} bp…`, failed: false, pending: true }
+  const bases = ranges.reduce((sum, r) => sum + r.length, 0)
+  copyStatus.value = { text: `Copying ${bases.toLocaleString()} bp…`, failed: false, pending: true }
 
   // Rejecting a superseded copy keeps it from overwriting the newer one
   const text = fetchSpanSequence(props.source, ranges, { maxLength: props.maxCopyLength }).then(sequence => {
     if (copyId !== latestCopy) throw new Error('Replaced by a newer copy')
-    return sequence
+    return convert(sequence)
   })
   try {
-    await copyPending(text, { selection: { ranges } })
-    if (copyId === latestCopy) copyStatus.value = { text: `Copied ${bases} bp`, failed: false }
+    await copyPending(text, payload)
+    if (copyId === latestCopy) copyStatus.value = { text: `Copied ${describeCopy(await text)}`, failed: false }
   } catch (e) {
     if (copyId === latestCopy) copyStatus.value = { text: `Couldn't copy: ${e.message}`, failed: true }
   }
+}
+
+async function copySelection() {
+  if (!canCopy.value || selectedRanges.value.length === 0) return
+  const ranges = selectedRanges.value.map(r => new Range(r.start, r.end, r.orientation))
+  await copyRanges(ranges, {
+    describeCopy: sequence => `${sequence.length.toLocaleString()} bp`,
+    payload: { selection: { ranges } }
+  })
+}
+
+// Mixed-strand (trans-spliced) features are left out: their ranges' coding order is ambiguous
+function canTranslate({ type, span: { ranges } }) {
+  return canCopy.value && type.toUpperCase() === 'CDS' && ranges.length > 0 &&
+    ranges.every(r => r.orientation === ranges[0].orientation)
+}
+
+async function copyTranslation({ caption, attributes, span: { ranges } }) {
+  const startIndefinite = ranges[0].orientation === Orientation.MINUS
+    ? ranges.at(-1).endIndefinite
+    : ranges[0].startIndefinite
+  await copyRanges(ranges, {
+    convert: sequence => translateCodingRegion(sequence, attributes, { startIndefinite }),
+    describeCopy(protein) {
+      const residues = protein.replace(/\*$/, '').length.toLocaleString()
+      return `translation${caption ? ` of ${caption}` : ''} (${residues} aa)`
+    }
+  })
 }
 
 // --- Loading ---
@@ -602,6 +633,7 @@ defineExpose({ basesPerLine, selection, scrollToPosition, setZoom, copySelection
                 :data-annotation-id="item.id"
                 :transform="`translate(0, ${rowY(item.row)})`"
                 @click="handleFeatureClick($event, item.annotation)"
+                @contextmenu.prevent.stop="handleContextMenu($event, { annotation: item.annotation })"
               >
                 <title>{{ describe(item.annotation) }}</title>
                 <line
@@ -636,7 +668,7 @@ defineExpose({ basesPerLine, selection, scrollToPosition, setZoom, copySelection
             <SelectionLayer
               @select="emitSelect"
               @merge="emitSelect"
-              @handle-contextmenu="handleContextMenu($event.event, { layer: 'selection', rangeIndex: $event.rangeIndex, handleType: $event.handleType })"
+              @handle-contextmenu="handleContextMenu($event.event, { layerTarget: { layer: 'selection', rangeIndex: $event.rangeIndex, handleType: $event.handleType } })"
             />
           </svg>
         </div>

@@ -378,7 +378,9 @@ const source = {
 
 Selection uses the shared `useSelection` and `SelectionLayer`; the viewer provides
 adapters with only the `editorState`/`graphics` members they need. Copying fetches bases
-on demand, and is unavailable when the source has no `fetchSequence`.
+on demand, and is unavailable when the source has no `fetchSequence`. Right-clicking a
+CDS offers "Copy translation", which honors `codon_start` and accepts only genetic codes
+1 and 11 (`transl_table`).
 
 On a circular genome, a feature crossing the origin has separate ranges touching both
 ends (`join(4901..5000,1..100)`). `getStretches` in `src/utils/circularSpan.js` splits it

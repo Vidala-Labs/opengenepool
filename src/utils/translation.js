@@ -100,6 +100,50 @@ export function translate(sequence, frame = 0) {
   return result
 }
 
+const AMBIGUOUS_BASES = {
+  R: 'AG', Y: 'CT', S: 'CG', W: 'AT', K: 'GT', M: 'AC', B: 'CGT', D: 'AGT', H: 'ACT', V: 'ACG', N: 'ACGT'
+}
+
+// The amino acid if every reading of an ambiguous codon agrees on it, or else 'X'
+function resolveCodon(codon) {
+  let readings = ['']
+  for (const base of codon) {
+    const options = [...(AMBIGUOUS_BASES[base] ?? base)]
+    readings = readings.flatMap(prefix => options.map(option => prefix + option))
+  }
+  const aminoAcids = new Set(readings.map(reading => CODON_TABLE[reading] ?? 'X'))
+  return aminoAcids.size === 1 ? [...aminoAcids][0] : 'X'
+}
+
+// NCBI genetic codes that share CODON_TABLE; 11 (bacterial) has more start codons
+const STANDARD_CODES = new Set([1, 11])
+const BACTERIAL_START_CODONS = new Set(['ATG', 'GTG', 'TTG', 'CTG', 'ATT', 'ATC', 'ATA'])
+
+/**
+ * Translate a coding region from its GenBank qualifiers. Stop codons become '*',
+ * and codons too ambiguous to read become 'X'.
+ *
+ * @param {string} sequence - Bases in coding order, spliced
+ * @param {{codon_start?: string|number, transl_table?: string|number}} [attributes]
+ * @param {{startIndefinite?: boolean}} [options] - Whether the region's 5' end is cut off,
+ *   in which case its first codon isn't a start codon
+ * @returns {string}
+ * @throws {RangeError} If the region uses a genetic code other than the standard one
+ */
+export function translateCodingRegion(sequence, attributes = {}, { startIndefinite = false } = {}) {
+  const code = Number(attributes.transl_table ?? 1)
+  if (!STANDARD_CODES.has(code)) {
+    throw new RangeError(`genetic code ${attributes.transl_table} is not supported`)
+  }
+
+  const frame = Number(attributes.codon_start ?? 1) - 1
+  const codons = translate(sequence, frame)
+  const protein = codons.map(c => CODON_TABLE[c.codon] ?? resolveCodon(c.codon)).join('')
+  const hasBacterialStart = code === 11 && frame === 0 && !startIndefinite &&
+    BACTERIAL_START_CODONS.has(codons[0]?.codon)
+  return hasBacterialStart ? `M${protein.slice(1)}` : protein
+}
+
 /**
  * Group bases into codons and translate to amino acids.
  * Bases are already complemented by the sequence iterator for minus strand.

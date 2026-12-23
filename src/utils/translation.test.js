@@ -6,7 +6,8 @@ import {
   STOP_CODONS,
   translate,
   iterateCodons,
-  iterateCodonFragments
+  iterateCodonFragments,
+  translateCodingRegion
 } from './translation.js'
 import { iterateSequence } from './dna.js'
 
@@ -500,5 +501,33 @@ describe('iterateCodonFragments', () => {
       expect(fragments[0].endEdge).toBe('chevron')  // First codon
       expect(fragments[1].endEdge).toBe('flat')     // Last codon
     })
+  })
+})
+
+describe('translateCodingRegion', () => {
+  it('translates whole codons, including the stop', () => {
+    expect(translateCodingRegion('ATGGTGTAA')).toBe('MV*')
+    expect(translateCodingRegion('atgGTGTAAcc')).toBe('MV*')
+  })
+
+  it('starts at codon_start', () => {
+    expect(translateCodingRegion('CCATGGTG', { codon_start: '3' })).toBe('MV')
+    expect(translateCodingRegion('ATGGTG', { codon_start: 1 })).toBe('MV')
+  })
+
+  it('reads alternative start codons as methionine in bacterial genes', () => {
+    expect(translateCodingRegion('GTGGTGTAA', { transl_table: '11' })).toBe('MV*')
+    expect(translateCodingRegion('GTGGTGTAA')).toBe('VV*')
+    // Not at the true start of the gene
+    expect(translateCodingRegion('GTGGTG', { transl_table: '11' }, { startIndefinite: true })).toBe('VV')
+  })
+
+  it('resolves ambiguous bases when every reading gives the same amino acid', () => {
+    expect(translateCodingRegion('GGNCCNYTATARATRNNN')).toBe('GPL*XX')
+    expect(translateCodingRegion('AT-')).toBe('X')
+  })
+
+  it('refuses genetic codes it does not have', () => {
+    expect(() => translateCodingRegion('ATG', { transl_table: '12' })).toThrow(/genetic code 12/)
   })
 })

@@ -6,6 +6,7 @@ import { createInMemoryGenomeSource } from '../utils/genomeSource.js'
 import { ANNOTATION_COLORS_STORAGE_KEY } from '../utils/annotationDrawing.js'
 import { Annotation } from '../utils/annotation.js'
 import { reverseComplement } from '../utils/dna.js'
+import { translateCodingRegion } from '../utils/translation.js'
 import { ezSpan, Span, Range } from '../../test/span-helpers.js'
 
 const ann = (id, start, end, type = 'gene', caption = id) =>
@@ -311,6 +312,45 @@ describe('GenomeViewer', () => {
       await wrapper.find('.genome-svg').trigger('contextmenu', at(150))
       expect(wrapper.find('.context-menu').text()).not.toContain('Copy')
       expect(wrapper.find('.context-menu').text()).toContain('Select none')
+    })
+
+    describe('translation', () => {
+      const cds = (id, ranges, attributes = {}, type = 'CDS') => new Annotation({
+        id, type, caption: id, attributes, span: new Span(ranges.map(r => new Range(...r)))
+      })
+      const openMenu = id => wrapper.find(`[data-annotation-id="${id}"]`).trigger('contextmenu', at(150))
+      const menuItem = label => wrapper.findAll('.context-menu *').find(e => e.element.children.length === 0 && e.text() === label)
+
+      it('copies the protein of a spliced minus-strand coding region', async () => {
+        await mountWith([cds('c', [[100, 200, -1], [300, 401, -1]])])
+        await openMenu('c')
+        await menuItem('Copy translation').trigger('click')
+        await flushPromises()
+        const coding = reverseComplement(SEQUENCE.slice(300, 401)) + reverseComplement(SEQUENCE.slice(100, 200))
+        expect(copied).toEqual([translateCodingRegion(coding)])
+        expect(copied[0]).toHaveLength(67)
+        expect(wrapper.find('.selection-summary').text()).toContain('Copied translation of c (67 aa)')
+      })
+
+      it('is offered only for single-strand coding regions with bases to read', async () => {
+        await mountWith([cds('gene', [[100, 200, 1]], {}, 'gene'), cds('mixed', [[100, 200, 1], [300, 400, -1]])])
+        for (const id of ['gene', 'mixed']) {
+          await openMenu(id)
+          expect(menuItem('Copy translation')).toBeUndefined()
+        }
+        await mountWith([cds('c', [[100, 200, 1]])], { fetchSequence: undefined })
+        await openMenu('c')
+        expect(menuItem('Copy translation')).toBeUndefined()
+      })
+
+      it('explains why it cannot translate', async () => {
+        await mountWith([cds('c', [[100, 200, 1]], { transl_table: '12' })])
+        await openMenu('c')
+        await menuItem('Copy translation').trigger('click')
+        await flushPromises()
+        expect(copied).toEqual([])
+        expect(wrapper.find('.selection-summary .failed').text()).toContain('genetic code 12')
+      })
     })
 
     it('finds the range under the pointer by base, not by nearest boundary', async () => {
