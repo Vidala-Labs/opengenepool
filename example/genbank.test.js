@@ -353,6 +353,37 @@ ORIGIN
   })
 })
 
+describe('GenBank nested locations', () => {
+  const parseSpan = location => parseGenBank(`LOCUS       NEST                     100 bp    DNA     circular SYN 01-JAN-2000
+FEATURES             Location/Qualifiers
+     CDS             ${location}
+                     /gene="g"
+ORIGIN
+//
+`).annotations[0].span.toJSON()
+
+  it('reads both ways of writing a spliced minus-strand feature as the same span', () => {
+    expect(parseSpan('complement(join(1..10,21..30))')).toBe('(0..10) + (20..30)')
+    expect(parseSpan('join(complement(21..30),complement(1..10))')).toBe('(0..10) + (20..30)')
+    expect(parseSpan('join(complement(1..>5),complement(<95..100))')).toBe('(<94..100) + (0..>5)')
+  })
+
+  it('keeps the listed order when strands are mixed', () => {
+    expect(parseSpan('join(complement(21..30),41..50)')).toBe('(20..30) + 40..50')
+    expect(parseSpan('join(complement(join(1..10,21..30)),41..50)')).toBe('(20..30) + (0..10) + 40..50')
+  })
+
+  it('reads order() and sites between bases', () => {
+    expect(parseSpan('order(1..10,21..30)')).toBe('0..10 + 20..30')
+    expect(parseSpan('50^51')).toBe('50')
+    expect(parseSpan('100^1')).toBe('100')
+  })
+
+  it('still rejects locations it cannot represent', () => {
+    expect(() => parseSpan('J00194.1:1..10')).toThrow(/Invalid GenBank location/)
+  })
+})
+
 describe('GenBank feature captions', () => {
   it('falls back to the locus tag only when there is no better name', () => {
     const { annotations } = parseGenBank(`LOCUS       TAGS                    2000 bp    DNA     linear   SYN 01-JAN-2000

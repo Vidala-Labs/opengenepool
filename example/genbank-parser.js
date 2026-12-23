@@ -17,10 +17,9 @@ import { Span, Range, Orientation } from '../src/utils/dna.js'
 /**
  * Convert a single GenBank range to a Range object
  * @param {string} rangeStr - Single GenBank range like "133..154" or "<133..>154"
- * @param {boolean} isComplement - Whether this is part of a complement
  * @returns {Range} Range object (0-based, half-open)
  */
-function convertSingleLocation(rangeStr, isComplement = false) {
+function convertSingleLocation(rangeStr) {
   // Check for indefinite markers
   const startIndefinite = rangeStr.startsWith('<')
   const endIndefinite = rangeStr.includes('..>') || (rangeStr.includes('>') && !rangeStr.includes('..'))
@@ -28,52 +27,62 @@ function convertSingleLocation(rangeStr, isComplement = false) {
   // Remove indefinite markers for numeric parsing
   const cleanLoc = rangeStr.replace(/[<>]/g, '')
 
-  const orientation = isComplement ? Orientation.MINUS : Orientation.PLUS
-
   // Handle simple range: 133..154
   const rangeMatch = cleanLoc.match(/^(\d+)\.\.(\d+)$/)
   if (rangeMatch) {
     const start = parseInt(rangeMatch[1], 10) - 1  // Convert to 0-based
     const end = parseInt(rangeMatch[2], 10)        // Stays same (inclusive→exclusive)
-    return new Range(start, end, orientation, startIndefinite, endIndefinite)
+    return new Range(start, end, Orientation.PLUS, startIndefinite, endIndefinite)
   }
 
   // Handle single position: 500
   const singleMatch = cleanLoc.match(/^(\d+)$/)
   if (singleMatch) {
     const pos = parseInt(singleMatch[1], 10) - 1
-    return new Range(pos, pos + 1, orientation, startIndefinite, endIndefinite)
+    return new Range(pos, pos + 1, Orientation.PLUS, startIndefinite, endIndefinite)
+  }
+
+  // Handle a site between two bases: 123^124, or 5000^1 at the origin of a circle
+  const siteMatch = cleanLoc.match(/^(\d+)\^\d+$/)
+  if (siteMatch) {
+    const fence = parseInt(siteMatch[1], 10)
+    return new Range(fence, fence, Orientation.PLUS)
   }
 
   throw new Error(`Invalid GenBank location: ${rangeStr}`)
 }
 
 /**
- * Convert a GenBank location to a Span object
- * Handles simple ranges like "133..154" and "complement(317..333)"
- * Also handles join() locations and indefinite markers
+ * Convert a GenBank location, such as "complement(join(1..10,21..30))", to a Span.
+ * All-minus spans list their ranges in ascending order, as iterateSequence expects;
+ * others keep coding order.
  * @param {string} location - GenBank location string
  * @returns {Span} Span object (0-based, half-open)
  */
 function convertLocation(location) {
-  // Handle complement wrapper
-  const isComplement = location.startsWith('complement(') && location.endsWith(')')
-  let loc = location
-  if (isComplement) {
-    loc = location.slice(11, -1)  // Remove "complement(" and ")"
-  }
+  const ranges = parseInCodingOrder(location.replace(/\s/g, ''))
+  if (ranges.every(r => r.orientation === Orientation.MINUS)) ranges.reverse()
+  return new Span(ranges)
+}
 
-  // Handle join() locations
-  const isJoin = loc.startsWith('join(') && loc.endsWith(')')
-  if (isJoin) {
-    const inner = loc.slice(5, -1)  // Remove "join(" and ")"
-    const parts = inner.split(',').map(p => p.trim())
-    const ranges = parts.map(p => convertSingleLocation(p, isComplement))
-    return new Span(ranges)
-  }
+function parseInCodingOrder(location) {
+  const [, operator, inner] = location.match(/^(complement|join|order)\((.*)\)$/) ?? []
+  if (operator === 'complement') return parseInCodingOrder(inner).reverse().map(r => r.flip())
+  if (operator) return splitArguments(inner).flatMap(parseInCodingOrder)
+  return [convertSingleLocation(location)]
+}
 
-  // Simple range or single position
-  return new Span([convertSingleLocation(loc, isComplement)])
+// Split at the commas that aren't inside parentheses
+function splitArguments(text) {
+  const parts = ['']
+  let depth = 0
+  for (const char of text) {
+    if (char === '(') depth++
+    if (char === ')') depth--
+    if (char === ',' && depth === 0) parts.push('')
+    else parts[parts.length - 1] += char
+  }
+  return parts
 }
 
 function hasOpenParenthesis(location) {
