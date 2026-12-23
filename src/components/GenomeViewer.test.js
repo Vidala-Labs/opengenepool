@@ -3,6 +3,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import GenomeViewer from './GenomeViewer.vue'
 import { showAnnotations, hiddenTypes, __resetModuleState } from './AnnotationLayer.vue'
 import { createInMemoryGenomeSource } from '../utils/genomeSource.js'
+import { ANNOTATION_COLORS_STORAGE_KEY } from '../utils/annotationDrawing.js'
 import { Annotation } from '../utils/annotation.js'
 import { ezSpan } from '../../test/span-helpers.js'
 
@@ -114,6 +115,25 @@ describe('GenomeViewer', () => {
     showAnnotations.value = false
     await flushPromises()
     expect(featureIds()).toEqual([])
+  })
+
+  it('uses the annotation colors saved by the other editors', async () => {
+    localStorage.setItem(ANNOTATION_COLORS_STORAGE_KEY, JSON.stringify({ gene: '#123456' }))
+    await mountViewer(createInMemoryGenomeSource({ length: 10000, annotations: [ann('g', 100, 900)] }), { initialZoom: 1000 })
+    expect(wrapper.find('.genome-feature path').attributes('fill')).toBe('#123456')
+    localStorage.removeItem(ANNOTATION_COLORS_STORAGE_KEY)
+  })
+
+  it('fades uncertain ends', async () => {
+    const annotations = [
+      new Annotation({ id: 'open', type: 'gene', span: ezSpan(100, 500, 1, true, false) }),
+      ann('closed', 600, 900)
+    ]
+    await mountViewer(createInMemoryGenomeSource({ length: 10000, annotations }), { initialZoom: 1000 })
+    const fill = id => wrapper.find(`[data-annotation-id="${id}"] path`).attributes('fill')
+    const gradientId = fill('open').match(/^url\(#(.+)\)$/)[1]
+    expect(wrapper.find(`[id="${gradientId}"]`).exists()).toBe(true)
+    expect(fill('closed')).not.toContain('url')
   })
 
   it('reports a failed load and recovers on retry', async () => {

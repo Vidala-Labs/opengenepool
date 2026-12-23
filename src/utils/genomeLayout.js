@@ -63,7 +63,7 @@ export function collapseGeneParts(annotations) {
  * Lay out the lines firstLine..lastLine (inclusive).
  *
  * @returns {Array<{index, start, end, items, hiddenCount, bins}>} where items are
- *   { annotation, id, row, x, width, segments: [{x, width}], isStart, isEnd } with
+ *   { annotation, id, row, x, width, segments: [{x, width, fadeStart, fadeEnd}], isStart, isEnd } with
  *   pixel positions relative to the start of the line
  */
 export function layoutGenomeLines({ annotations, bins, firstLine, lastLine, basesPerLine, pixelsPerBase, length, maxRows }) {
@@ -83,6 +83,17 @@ export function layoutGenomeLines({ annotations, bins, firstLine, lastLine, base
     const to = Math.min(end, line.end)
     if (from >= to) return null
     return { x: (from - line.start) * pixelsPerBase, width: Math.max(1, (to - from) * pixelsPerBase) }
+  }
+
+  // The part of one range on a line, noting any uncertain ends that fall on it
+  function layoutSegment(line, range) {
+    const box = clip(line, range.start, range.end)
+    if (!box) return []
+    return [{
+      ...box,
+      fadeStart: range.startIndefinite && range.start >= line.start,
+      fadeEnd: range.endIndefinite && range.end <= line.end
+    }]
   }
 
   for (const { annotation, start, end } of withBounds(annotations)) {
@@ -108,7 +119,7 @@ export function layoutGenomeLines({ annotations, bins, firstLine, lastLine, base
         id: annotation.id,
         row,
         ...box,
-        segments: annotation.span.ranges.map(r => clip(line, r.start, r.end)).filter(Boolean),
+        segments: annotation.span.ranges.flatMap(range => layoutSegment(line, range)),
         isStart: start >= line.start,
         isEnd: end <= line.end
       })

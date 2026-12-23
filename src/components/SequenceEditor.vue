@@ -8,9 +8,10 @@ import { useClipboard } from '../composables/useClipboard.js'
 import { useSelection, SelectionDomain } from '../composables/useSelection.js'
 import { useContextMenu } from '../composables/useContextMenu.js'
 import { SequenceDocument } from '../composables/SequenceDocument.js'
-import { Annotation, ANNOTATION_COLORS, isOgpAttr, OGP_HIDDEN_ATTR } from '../utils/annotation.js'
+import { Annotation, isOgpAttr, OGP_HIDDEN_ATTR } from '../utils/annotation.js'
 import { Span, Range, Orientation, iterateSequence, reverseComplement, calculateTm } from '../utils/dna.js'
 import { iterateCodons } from '../utils/translation.js'
+import { loadAnnotationColors, ANNOTATION_COLORS_STORAGE_KEY } from '../utils/annotationDrawing.js'
 import { getStorageItem, setStorageItem, removeStorageItem } from '../utils/safeStorage.js'
 import { rangeToGenBank, getAvailableZooms, measureEditorFont, resizeEditorGraphics, collectLayerConfigItems } from '../utils/editor.js'
 import AnnotationLayer, { showAnnotations } from './AnnotationLayer.vue'
@@ -579,31 +580,7 @@ function getOverlappingAnnotations(selectionRanges) {
   return result
 }
 
-// Annotation colors with localStorage persistence
-// Uses ANNOTATION_COLORS from annotation.js as the single source of truth.
-// Colors are saved to localStorage so users can customize them in the future.
-const COLORS_KEY = 'opengenepool-annotation-colors'
-
-// Load annotation colors from localStorage.
-// If no colors are stored, save the defaults to localStorage and return them.
-// This ensures users always have a baseline that can be customized later.
-function loadAnnotationColors() {
-  const stored = getStorageItem(COLORS_KEY)
-  if (stored) {
-    try {
-      // Merge with defaults to handle any new types added in future versions
-      return { ...ANNOTATION_COLORS, ...JSON.parse(stored) }
-    } catch {
-      // Corrupted data - reset to defaults
-      setStorageItem(COLORS_KEY, JSON.stringify(ANNOTATION_COLORS))
-      return { ...ANNOTATION_COLORS }
-    }
-  }
-  // First load - save defaults to localStorage
-  setStorageItem(COLORS_KEY, JSON.stringify(ANNOTATION_COLORS))
-  return { ...ANNOTATION_COLORS }
-}
-
+// Annotation colors, saved to localStorage so users can customize them
 const annotationColors = ref(loadAnnotationColors())
 const configPanelOpen = ref(false)
 
@@ -624,7 +601,7 @@ const collectedConfigItems = computed(() => {
 
 // Save colors to localStorage whenever they change
 watch(annotationColors, (newColors) => {
-  setStorageItem(COLORS_KEY, JSON.stringify(newColors))
+  setStorageItem(ANNOTATION_COLORS_STORAGE_KEY, JSON.stringify(newColors))
 }, { deep: true })
 
 // Convert plain annotation objects to Annotation class instances

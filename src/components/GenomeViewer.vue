@@ -2,7 +2,9 @@
 import { ref, shallowRef, computed, watch, effectScope, nextTick, onMounted, onUnmounted } from 'vue'
 import { useGenomeLoader } from '../composables/useGenomeLoader.js'
 import { getGenomeZooms, collapseGeneParts, layoutGenomeLines } from '../utils/genomeLayout.js'
-import { getAnnotationColor, isAnnotationHidden } from '../utils/annotation.js'
+import { generateArrowPath } from '../composables/useAnnotations.js'
+import { isAnnotationHidden } from '../utils/annotation.js'
+import { captionFits, fadeStops, loadAnnotationColors } from '../utils/annotationDrawing.js'
 import { Orientation } from '../utils/dna.js'
 import {
   showAnnotations, hiddenTypes, showHiddenAnnotations, moduleConfigItems,
@@ -40,6 +42,8 @@ const LINE_HEIGHT = MAX_ROWS * ROW_HEIGHT + BAR_HEIGHT + 16
 const BAR_Y = MAX_ROWS * ROW_HEIGHT
 const OVERSCAN_LINES = 3
 const ARROW_WIDTH = 5
+const ARROW_EDGE = 1.5
+const MIN_FADE_WIDTH = 8
 const CAPTION_CHAR_WIDTH = 6.5
 // From this many bases per line, a gene's mRNA and CDS are not drawn separately
 const COLLAPSE_GENES_FROM = 50000
@@ -125,18 +129,22 @@ function rowY(row) {
 // Outline of one segment, pointed if it carries the feature's 3' end
 function segmentPath(item, index) {
   const { x, width } = item.segments[index]
-  const right = x + width
-  const middle = FEATURE_HEIGHT / 2
-  const tip = Math.min(ARROW_WIDTH, width)
-  const { orientation } = item.annotation
+  return generateArrowPath({
+    left: x,
+    right: x + width,
+    height: FEATURE_HEIGHT,
+    blockWidth: ARROW_WIDTH,
+    arrowEdge: ARROW_EDGE,
+    orientation: index === pointedSegment(item) ? item.annotation.orientation : Orientation.NONE,
+    stackDirection: 'down'
+  })
+}
 
-  if (orientation === Orientation.PLUS && item.isEnd && index === lastSegment(item)) {
-    return `M ${x} 0 H ${right - tip} L ${right} ${middle} L ${right - tip} ${FEATURE_HEIGHT} H ${x} Z`
-  }
-  if (orientation === Orientation.MINUS && item.isStart && index === firstSegment(item)) {
-    return `M ${right} 0 H ${x + tip} L ${x} ${middle} L ${x + tip} ${FEATURE_HEIGHT} H ${right} Z`
-  }
-  return `M ${x} 0 H ${right} V ${FEATURE_HEIGHT} H ${x} Z`
+function pointedSegment(item) {
+  const { orientation } = item.annotation
+  if (orientation === Orientation.PLUS && item.isEnd) return lastSegment(item)
+  if (orientation === Orientation.MINUS && item.isStart) return firstSegment(item)
+  return -1
 }
 
 // Minus-strand spans may list their ranges in either order, so go by position
@@ -150,11 +158,43 @@ function lastSegment({ segments }) {
 
 // Captions go in the widest segment, where they won't cross an intron
 function captionX(item) {
-  const { caption } = item.annotation
-  if (!caption || item.segments.length === 0) return null
+  if (item.segments.length === 0) return null
   const widest = item.segments.reduce((best, s) => s.width > best.width ? s : best)
-  const textWidth = caption.length * CAPTION_CHAR_WIDTH
-  return textWidth + 2 * ARROW_WIDTH <= widest.width ? widest.x + widest.width / 2 : null
+  const fits = captionFits(item.annotation.caption, widest.width, { arrowWidth: ARROW_WIDTH, charWidth: CAPTION_CHAR_WIDTH })
+  return fits ? widest.x + widest.width / 2 : null
+}
+
+const colors = loadAnnotationColors()
+
+function typeColor(type) {
+  return colors[type] || colors._default
+}
+
+// Gradients scale to the shape they fill, so one per color and pair of ends is enough
+function fadeId(type, { fadeStart, fadeEnd }) {
+  const ends = `${fadeStart ? 'start' : ''}${fadeEnd ? 'end' : ''}`
+  return `genome-fade-${ends}-${typeColor(type).replace(/\W/g, '')}`
+}
+
+function isFaded(segment) {
+  return (segment.fadeStart || segment.fadeEnd) && segment.width >= MIN_FADE_WIDTH
+}
+
+const gradients = computed(() => {
+  const byId = new Map()
+  for (const line of lines.value) {
+    for (const { annotation: { type }, segments } of line.items) {
+      for (const segment of segments.filter(isFaded)) {
+        const id = fadeId(type, segment)
+        if (!byId.has(id)) byId.set(id, fadeStops(typeColor(type), segment.fadeStart, segment.fadeEnd))
+      }
+    }
+  }
+  return byId
+})
+
+function segmentFill(type, segment) {
+  return isFaded(segment) ? `url(#${fadeId(type, segment)})` : typeColor(type)
 }
 
 function describe({ caption, type, span }) {
@@ -299,6 +339,14 @@ defineExpose({ basesPerLine, scrollToPosition, setZoom })
             :height="lines.length * LINE_HEIGHT"
             :style="{ top: `${TOP_MARGIN + firstLine * LINE_HEIGHT}px` }"
           >
+            <defs>
+              <linearGradient v-for="[id, stops] in gradients" :id="id" :key="id">
+                <stop
+                  v-for="stop in stops" :key="stop.offset"
+                  :offset="stop.offset" :stop-color="stop.color" :stop-opacity="stop.opacity"
+                />
+              </linearGradient>
+            </defs>
             <g
               v-for="line in lines"
               :key="line.index"
@@ -336,13 +384,14 @@ defineExpose({ basesPerLine, scrollToPosition, setZoom })
                   v-if="item.annotation.span.ranges.length > 1"
                   class="intron"
                   :x1="item.x" :x2="item.x + item.width" :y1="FEATURE_HEIGHT / 2" :y2="FEATURE_HEIGHT / 2"
-                  :stroke="getAnnotationColor(item.annotation.type)"
+                  :stroke="typeColor(item.annotation.type)"
                 />
                 <path
                   v-for="(segment, i) in item.segments"
                   :key="i"
                   :d="segmentPath(item, i)"
-                  :fill="getAnnotationColor(item.annotation.type)"
+                  :fill="segmentFill(item.annotation.type, segment)"
+                  :opacity="isFaded(segment) ? 1 : 0.7"
                 />
                 <text
                   v-if="captionX(item) !== null"
@@ -422,7 +471,8 @@ defineExpose({ basesPerLine, scrollToPosition, setZoom })
 }
 
 .genome-feature path {
-  opacity: 0.7;
+  stroke: black;
+  stroke-width: 0.5;
 }
 
 .genome-feature:hover path {

@@ -60,9 +60,16 @@ describe('layoutGenomeLines', () => {
 
   it('keeps exons as separate segments, including lines that are all intron', () => {
     const lines = layout([ann('a', [[100, 200], [300, 400], [2100, 2200]])])
-    expect(lines[0].items[0].segments).toEqual([{ x: 100, width: 100 }, { x: 300, width: 100 }])
+    expect(lines[0].items[0].segments).toMatchObject([{ x: 100, width: 100 }, { x: 300, width: 100 }])
     expect(lines[1].items[0]).toMatchObject({ x: 0, width: 1000, segments: [] })
-    expect(lines[2].items[0].segments).toEqual([{ x: 100, width: 100 }])
+    expect(lines[2].items[0].segments).toMatchObject([{ x: 100, width: 100 }])
+  })
+
+  it('marks uncertain ends only on the line where they fall', () => {
+    const open = new Annotation({ id: 'o', type: 'gene', span: new Span([new Range(500, 1500, Orientation.PLUS, true, true)]) })
+    const lines = layout([open])
+    expect(lines[0].items[0].segments[0]).toMatchObject({ fadeStart: true, fadeEnd: false })
+    expect(lines[1].items[0].segments[0]).toMatchObject({ fadeStart: false, fadeEnd: true })
   })
 
   it('stacks overlapping features and reuses rows once clear', () => {

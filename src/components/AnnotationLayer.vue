@@ -125,6 +125,7 @@ export function __resetModuleState() {
 <script setup>
 import { computed as setupComputed, inject, watch as setupWatch, onMounted, onUnmounted } from 'vue'
 import { Orientation } from '../utils/dna.js'
+import { captionFits as captionFitsWidth, fadeStops } from '../utils/annotationDrawing.js'
 import { useAnnotations } from '../composables/useAnnotations.js'
 import { annotationMenuItems } from './menus/annotationMenuContributor.js'
 
@@ -301,26 +302,11 @@ function getCaptionX(element) {
   return element.left + baseOffset
 }
 
-// Check if caption fits within the arrow
-// Estimates ~7px per character for 12px font, plus padding for arrow points
-function captionFits(element) {
-  const caption = element.fragment.caption
-  if (!caption) return false
-
-  const arrowWidth = element.right - element.left
-  const estimatedTextWidth = caption.length * 7  // ~7px per char at 12px font
-  const padding = 8  // padding on both sides
-
-  // Account for arrow point taking up space
-  let availableWidth = arrowWidth - padding
-  if (element.fragment.orientation === Orientation.PLUS && element.fragment.isEnd) {
-    availableWidth -= blockWidth  // right arrow takes space
-  }
-  if (element.fragment.orientation === Orientation.MINUS && element.fragment.isStart) {
-    availableWidth -= blockWidth  // left arrow takes space
-  }
-
-  return estimatedTextWidth <= availableWidth
+// Check if caption fits within the arrow, less the point if this fragment has one
+function captionFits({ fragment, left, right }) {
+  const hasPoint = (fragment.orientation === Orientation.PLUS && fragment.isEnd) ||
+    (fragment.orientation === Orientation.MINUS && fragment.isStart)
+  return captionFitsWidth(fragment.caption, right - left, { arrowWidth: hasPoint ? blockWidth : 0 })
 }
 
 // Use the composable's laid-out elements (with collision detection applied)
@@ -527,26 +513,7 @@ const indefiniteGradients = setupComputed(() => {
         const color = getTypeColor(frag.type)
         const id = `grad-${frag.annotation?.id}-${frag.line}-${frag.start}`
 
-        // Build gradient stops
-        const stops = []
-        if (frag.startIndefinite && frag.endIndefinite) {
-          // Both ends indefinite: fade in from left, fade out to right
-          stops.push({ offset: '0%', color, opacity: 0 })
-          stops.push({ offset: '20%', color, opacity: 0.7 })
-          stops.push({ offset: '80%', color, opacity: 0.7 })
-          stops.push({ offset: '100%', color, opacity: 0 })
-        } else if (frag.startIndefinite) {
-          // Start indefinite: fade in from left
-          stops.push({ offset: '0%', color, opacity: 0 })
-          stops.push({ offset: '30%', color, opacity: 0.7 })
-          stops.push({ offset: '100%', color, opacity: 0.7 })
-        } else {
-          // End indefinite: fade out to right
-          stops.push({ offset: '0%', color, opacity: 0.7 })
-          stops.push({ offset: '70%', color, opacity: 0.7 })
-          stops.push({ offset: '100%', color, opacity: 0 })
-        }
-
+        const stops = fadeStops(color, frag.startIndefinite, frag.endIndefinite)
         gradients.push({ id, stops, element: elem })
       }
     }
